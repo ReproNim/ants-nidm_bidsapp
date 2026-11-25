@@ -18,6 +18,7 @@ from natsort import natsorted
 
 from src.registration import apply_warp, build_label_map, register_to_template, warp_atlases
 from src.registration.device import resolve_device
+from src.antspy.dseg_table import write_dseg_tsv
 from src.antspy.inputs import DEFAULT_MAX_VOXEL_SIZE, bids_relative, choose_anat_input
 
 #: Registration scratch for one subject is ~1-2 GB; below this much free
@@ -720,7 +721,8 @@ class ANTsSegmentation:
 
         return volume_info
 
-    def save_results(self, segmentation, bids_subject, bids_session=None, output_dir=None, input_t1w=None):
+    def save_results(self, segmentation, bids_subject, bids_session=None, output_dir=None, input_t1w=None,
+                     method=None):
         """Save segmentation results in BIDS-compatible format and generate files for NIDM conversion.
         
         Parameters
@@ -750,7 +752,17 @@ class ANTsSegmentation:
                 volumes['input_t1w'] = str(input_t1w)
                 sidecar = Path(volumes['segmentation'].replace('.nii.gz', '.json'))
                 rel = bids_relative(input_t1w, self.bids_dir)
-                sidecar.write_text(json.dumps({"Sources": [f"bids:raw:{rel}"]}, indent=2) + "\n")
+                # The segmentation is in the T1w's own space (space-orig), so the
+                # same BIDS URI is also its SpatialReference.
+                sidecar.write_text(json.dumps(
+                    {"Sources": [f"bids:raw:{rel}"],
+                     "SpatialReference": f"bids:raw:{rel}"}, indent=2) + "\n")
+
+            # Label lookup table: the integers mean different structures under
+            # the two methods, so the image is not readable without it.
+            if method is not None:
+                table = write_dseg_tsv(volumes['segmentation'], method)
+                volumes['label_table'] = str(table)
             
             # Add template and atlas information
             volumes['templates'] = {
@@ -838,7 +850,8 @@ class ANTsSegmentation:
                 return False
             
             # Save results and get volumes, passing the input T1w file path
-            volumes = self.save_results(segmentation, bids_subject, bids_session, input_t1w=str(input_file))
+            volumes = self.save_results(segmentation, bids_subject, bids_session,
+                                      input_t1w=str(input_file), method=method)
             
             # Log volume information
             if volumes:

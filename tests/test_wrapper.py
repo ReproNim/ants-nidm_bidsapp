@@ -571,6 +571,39 @@ class TestANTsSegmentation(unittest.TestCase):
         self.assertEqual(json.loads(sidecar.read_text())["Sources"],
                          ["bids:raw:sub-01/ses-1/anat/sub-01_ses-1_run-1_T1w.nii.gz"])
 
+    def test_save_results_records_spatial_reference_and_writes_label_table(self):
+        """The sidecar names the T1w as SpatialReference (the dseg is in its
+        space), and the lookup table is written for the run's method."""
+        import json
+        anat = self.bids_dir / "sub-01" / "ses-1" / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        t1 = anat / "sub-01_ses-1_run-1_T1w.nii.gz"
+        seg = MagicMock()
+        seg.numpy.return_value = np.ones((2, 2, 2))
+        seg.spacing = (1.0, 1.0, 1.0)
+        with patch('ants.image_write'), \
+             patch('src.antspy.wrapper.write_dseg_tsv') as mock_tsv:
+            mock_tsv.return_value = Path("table.tsv")
+            result = self.segmenter.save_results(
+                {'segmentation': seg, 'probabilityimages': [], 'BrainExtractionMask': seg},
+                "01", "1", input_t1w=str(t1), method="fusion")
+        sidecar = json.loads(Path(result['segmentation'].replace('.nii.gz', '.json')).read_text())
+        uri = "bids:raw:sub-01/ses-1/anat/sub-01_ses-1_run-1_T1w.nii.gz"
+        self.assertEqual(sidecar["SpatialReference"], uri)
+        self.assertEqual(sidecar["Sources"], [uri])
+        mock_tsv.assert_called_once_with(result['segmentation'], "fusion")
+
+    def test_run_subject_passes_method_to_save_results(self):
+        anat = self.bids_dir / "sub-01" / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        (anat / "sub-01_T1w.nii.gz").write_text("x")
+        with patch.object(self.segmenter, 'load_image', return_value=MagicMock()), \
+             patch.object(self.segmenter, 'segment_image', return_value={'segmentation': MagicMock()}), \
+             patch.object(self.segmenter, 'save_results', return_value={}) as mock_save:
+            self.segmenter.max_voxel_size = None
+            self.assertTrue(self.segmenter.run_subject("sub-01", method="quick"))
+        self.assertEqual(mock_save.call_args.kwargs["method"], "quick")
+
     def test_run_subject_refuses_input_coarser_than_limit(self):
         """A 1.5x1.5x4 mm T1w (UCLA_Long acq-hires) is not segmented; the
         reason is kept for processing_summary.json."""

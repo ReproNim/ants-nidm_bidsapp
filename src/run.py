@@ -20,6 +20,7 @@ import ants
 
 # Import local modules
 from src.antspy.wrapper import ANTsSegmentation
+from src.antspy.dseg_table import LABEL_PROTOCOL_BY_METHOD
 from src.antspy.inputs import (
     DEFAULT_MAX_VOXEL_SIZE,
     AnatChoice,
@@ -650,20 +651,6 @@ def initialize(args):
         )
 
     return layout, segmenter, derivatives_dir, nidm_input_dir
-
-#: Which label protocol each --method's segmentation is numbered in.
-#:
-#: These are not interchangeable and the difference is invisible downstream.
-#: ``fusion`` votes over the OASIS-TRT-20 DKT31_CMA atlases, whose subcortical
-#: ids follow the Neuromorphometrics/BrainCOLOR protocol; ``quick`` warps a
-#: template map numbered in FreeSurfer aseg ids. Both occupy the same numeric
-#: range, so naming one with the other's table yields a valid NIDM file full of
-#: wrong structures -- see src/antspy/label_vocabulary.py.
-LABEL_PROTOCOL_BY_METHOD = {
-    "fusion": "neuromorphometrics",
-    "quick": "freesurfer",
-}
-
 
 def nidm_conversion(logger, derivatives_dir, bids_subject, nidm_input_file=None,
                     bids_session=None, verbose=False, input_file=None,
