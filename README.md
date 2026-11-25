@@ -412,7 +412,8 @@ output_dir/
 │   │   ├── sub-XX_space-orig_dseg.nii.gz       # Label image, in the T1w's space
 │   │   ├── sub-XX_space-orig_dseg.tsv          # Label lookup table: index, name
 │   │   ├── sub-XX_space-orig_dseg.json         # Sources, SpatialReference: the T1w it came from
-│   │   └── sub-XX_space-orig_label-<id>_probseg.nii.gz   # Per-label posteriors (fusion only)
+│   │   ├── sub-XX_space-orig_label-<id>_probseg.nii.gz   # Per-label posteriors (fusion only)
+│   │   └── sub-XX_space-orig_label-<id>_probseg.json     # Sources, SpatialReference, as for the dseg
 │   ├── stats/
 │   │   ├── sub-XX_antslabelstats.csv           # Label, VolumeInVoxels, Volume_mm3
 │   │   └── sub-XX_antsbrainvols.csv            # BVOL, LABELVOL
@@ -453,8 +454,28 @@ produced them. Each `dseg` image has a BIDS lookup table next to it,
 `sub-XX[_ses-YY]_space-orig_dseg.tsv`, with columns `index` and `name`: one row
 per label present in the image, plus `0` as `Background`. The names are the
 ones `nidm.ttl` uses, from the table for the method that made the image. The
-app stops with an error rather than write a table if the image holds an id the
-method's table does not name. The mapping between the two is in
+app stops with an error rather than write a table if the image holds an id
+the method's table does not accept; the message names the protocol that does.
+A table left by an earlier run is deleted first, so a failed rerun never leaves
+the old one beside the new image. With `--skip-ants`, the table is written for
+the existing `dseg` in `--ants-input` (by the `--method` you give), which is how
+a derivative made before this table existed gets one.
+
+The table and `nidm.ttl` agree on structure *names*. They do not agree on
+numbers under `fusion`: the `ants:structure_id` values in `ants_cde.ttl` are
+FreeSurfer aseg numbers for every subcortical structure (brain stem 16,
+hippocampi 17/53) even when the `dseg` index is the Neuromorphometrics one
+(35, 48/47). Join the table to the NIDM on the name, never on the number.
+
+`SpatialReference` is the BIDS URI of the T1w (`bids:raw:<path>`), as in
+`Sources`. BIDS resolves a named dataset like `raw` through `DatasetLinks` in
+`dataset_description.json`, so standalone runs write
+`"DatasetLinks": {"raw": "<file URI of the BIDS input directory>"}` there. Under
+BABS the derivative root's `dataset_description.json` is not part of the
+per-subject zip, so a delivered subject carries the URI without the link.
+`BIDSVersion` stays 1.8.0.
+
+The mapping between the two is in
 `src/antspy/label_vocabulary.py`.
 
 ## Validation harnesses
