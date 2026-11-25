@@ -182,5 +182,6 @@ def test_refusal_names_the_protocol_that_accepts_the_id(tmp_path):
 
 
 def test_label_names_rejects_unknown_protocol():
-    with pytest.raises(ValueError):
-        label_names([35], "mni")
+    # 16 is accepted by the FreeSurfer protocol, so only the protocol check can refuse it.
+    with pytest.raises(ValueError, match="unknown label protocol"):
+        label_names([16], "mni")

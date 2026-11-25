@@ -659,8 +659,36 @@ class TestANTsSegmentation(unittest.TestCase):
         self.assertEqual(list(Path(first['segmentation']).parent.glob("*.tsv*")), [])
 
     def test_save_results_requires_the_method(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "needs the segmentation method"):
             self._save([35], None)
+        self.assertEqual(list(self.output_dir.rglob("*dseg*")), [])
+
+    def test_a_failure_after_the_dseg_is_written_leaves_no_old_table(self):
+        """The table is deleted when the new dseg replaces the old one, not only
+        when the writer runs: a later failure (here a posterior that cannot be
+        written) must not leave the earlier run's table beside the new image."""
+        import nibabel as nib
+        first = self._save([16, 17], "quick")
+        table = Path(first['label_table'])
+        self.assertTrue(table.exists())
+        calls = []
+
+        def write_then_fail(img, path):
+            calls.append(path)
+            if len(calls) > 1:
+                raise OSError("disk full")
+            nib.save(nib.Nifti1Image(np.asarray(img.numpy(), dtype=np.float32), np.eye(4)),
+                     str(path))
+
+        seg = MagicMock()
+        seg.numpy.return_value = np.full((3, 2, 2), 16, dtype=np.float32)
+        seg.spacing = (1.0, 1.0, 1.0)
+        with patch('src.antspy.wrapper.ants.image_write', side_effect=write_then_fail):
+            with self.assertRaises(OSError):
+                self.segmenter.save_results(
+                    {'segmentation': seg, 'probabilityimages': [seg], 'segmentation_numbers': [16],
+                     'BrainExtractionMask': seg}, "01", "1", method="quick")
+        self.assertFalse(table.exists())
 
     def test_run_subject_refuses_input_coarser_than_limit(self):
         """A 1.5x1.5x4 mm T1w (UCLA_Long acq-hires) is not segmented; the
