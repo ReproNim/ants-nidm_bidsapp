@@ -1182,6 +1182,68 @@ class TestRun(unittest.TestCase):
             _, kwargs = mock_nidm.call_args
             self.assertEqual(str(kwargs.get("derivatives_dir")), existing_derivatives)
 
+    def _skip_ants_args(self, ants_input):
+        class Args:
+            pass
+        a = Args()
+        a.bids_dir = self.bids_dir
+        a.output_dir = self.output_dir
+        a.participant_label = "01"
+        a.session_label = None
+        a.modality = "T1w"
+        a.max_voxel_size = 2.0
+        a.method = "fusion"
+        a.skip_nidm = False
+        a.skip_ants = True
+        a.ants_input = ants_input
+        a.num_threads = 1
+        a.verbose = True
+        a.skip_bids_validation = True
+        a.nidm_input_dir = None
+        a.device = "cuda"
+        a.fireants_batch_size = 5
+        a.label_interpolation = "genericlabel"
+        return a
+
+    def _run_skip_ants(self, table_effect, with_dseg=True):
+        existing = Path(self.temp_dir) / "existing_for_table"
+        anat = existing / "sub-01" / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        if with_dseg:
+            (anat / "sub-01_space-orig_dseg.nii.gz").write_text("x")
+        with patch('src.run.ANTsSegmentation'), \
+             patch('src.run.nidm_conversion', return_value=True) as mock_nidm, \
+             patch('src.run.write_dseg_tsv', **table_effect) as mock_table, \
+             patch('bids.BIDSLayout') as MockBIDSLayout:
+            layout = MagicMock()
+            layout.get_subjects.return_value = ['01']
+            layout.get.return_value = []
+            MockBIDSLayout.return_value = layout
+            result = process_participant(self._skip_ants_args(str(existing)), self.logger)
+        return result, mock_table, mock_nidm, anat
+
+    def test_skip_ants_writes_the_label_table_for_the_existing_dseg(self):
+        result, mock_table, _, anat = self._run_skip_ants({})
+        self.assertEqual(result, 0)
+        mock_table.assert_called_once_with(anat / "sub-01_space-orig_dseg.nii.gz", "fusion")
+
+    def test_skip_ants_fails_when_the_table_cannot_be_written(self):
+        result, _, mock_nidm, _ = self._run_skip_ants({"side_effect": ValueError("17")})
+        self.assertEqual(result, 1)
+        mock_nidm.assert_not_called()
+
+    def test_skip_ants_without_a_dseg_writes_no_table(self):
+        result, mock_table, _, _ = self._run_skip_ants({}, with_dseg=False)
+        mock_table.assert_not_called()
+
+    def test_dataset_description_links_the_raw_dataset_for_bids_uris(self):
+        test_dir = os.path.join(self.temp_dir, "test_links")
+        os.makedirs(test_dir)
+        create_dataset_description(test_dir, "1.0.0", bids_dir=self.bids_dir)
+        with open(os.path.join(test_dir, "dataset_description.json")) as f:
+            desc = json.load(f)
+        self.assertEqual(desc["DatasetLinks"], {"raw": Path(self.bids_dir).resolve().as_uri()})
+
     def test_process_participant_skip_nidm_leaves_segmentation_result_alone(self):
         """--skip-nidm must not call nidm_conversion, and a successful
         segmentation with NIDM skipped is still reported as success -- the

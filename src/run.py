@@ -20,7 +20,7 @@ import ants
 
 # Import local modules
 from src.antspy.wrapper import ANTsSegmentation
-from src.antspy.dseg_table import LABEL_PROTOCOL_BY_METHOD
+from src.antspy.dseg_table import LABEL_PROTOCOL_BY_METHOD, write_dseg_tsv
 from src.antspy.inputs import (
     DEFAULT_MAX_VOXEL_SIZE,
     AnatChoice,
@@ -438,8 +438,15 @@ def save_processing_summary(logger, subject_dir, bids_subject, bids_session,
         return None
 
 
-def create_dataset_description(output_dir, app_version):
-    """Create a dataset_description.json file in the output directory."""
+def create_dataset_description(output_dir, app_version, bids_dir=None):
+    """Create a dataset_description.json file in the output directory.
+
+    The dseg sidecars point at the source T1w with BIDS URIs
+    (``bids:raw:<path>``), which BIDS only resolves through DatasetLinks, so
+    ``bids_dir`` (the input dataset) is recorded as the ``raw`` link, as a
+    file URI of its absolute path. Under BABS this file is not part of the
+    delivered per-subject zip.
+    """
     dataset_description = {
         "Name": "ANTs segmentation derivatives",
         "BIDSVersion": BIDS_VERSION,
@@ -454,8 +461,36 @@ def create_dataset_description(output_dir, app_version):
         "HowToAcknowledge": "Please cite the ANTs segmentation tool and the NIDM standard in your publications."
     }
     
+    if bids_dir is not None:
+        dataset_description["DatasetLinks"] = {"raw": Path(bids_dir).resolve().as_uri()}
+
     with open(os.path.join(output_dir, 'dataset_description.json'), 'w') as f:
         json.dump(dataset_description, f, indent=4)
+
+
+def write_label_table_for_existing_dseg(logger, derivatives_dir, bids_subject,
+                                        bids_session, method):
+    """Write the ``_dseg.tsv`` for a segmentation made by an earlier run.
+
+    ``--skip-ants`` re-converts existing derivatives with a known ``--method``,
+    so a derivative made before the lookup table existed gets its table here,
+    from the same protocol rule as a fresh run. Returns False when the table
+    cannot be written (an id the method's table does not name); a missing dseg
+    is logged and left to the NIDM step, which needs it.
+    """
+    subject_dir = subject_output_dir(derivatives_dir, bids_subject, bids_session)
+    base = f"sub-{bids_subject}" + (f"_ses-{bids_session}" if bids_session else "")
+    seg_path = subject_dir / "anat" / f"{base}_space-orig_dseg.nii.gz"
+    if not seg_path.exists():
+        logger.warning(f"No segmentation at {seg_path}; no label lookup table written")
+        return True
+    try:
+        table = write_dseg_tsv(seg_path, method)
+    except Exception as e:
+        logger.error(f"Could not write the label lookup table for {seg_path.name}: {e}")
+        return False
+    logger.info(f"Label lookup table written: {table}")
+    return True
 
 def parse_arguments():
     """Parse command line arguments."""
@@ -633,7 +668,7 @@ def initialize(args):
     # the surrounding dataset (BABS/DataLad) rather than by a per-subject job.
     # It is written for standalone runs; under BABS only sub-<id>/ is zipped, so
     # this file is not part of the delivered per-subject unit and cannot collide.
-    create_dataset_description(derivatives_dir, APP_VERSION)
+    create_dataset_description(derivatives_dir, APP_VERSION, bids_dir=args.bids_dir)
 
     # Initialize segmentation with appropriate parameters (only if not skipping ANTs)
     segmenter = None
@@ -858,6 +893,9 @@ def process_participant(args, logger):
         if args.ants_input:
             derivatives_dir = Path(args.ants_input)
             logger.info(f"Using existing ANTs derivatives from: {derivatives_dir}")
+        if not write_label_table_for_existing_dseg(
+                logger, derivatives_dir, bids_subject, bids_session, args.method):
+            success = False
     else:
         # Run segmentation
         if segmenter.run_subject(participant_label, None, method=args.method):
@@ -975,6 +1013,9 @@ def process_session(args, logger):
         if args.ants_input:
             derivatives_dir = Path(args.ants_input)
             logger.info(f"Using existing ANTs derivatives from: {derivatives_dir}")
+        if not write_label_table_for_existing_dseg(
+                logger, derivatives_dir, bids_subject, bids_session, args.method):
+            success = False
     else:
         # Run segmentation
         if segmenter.run_subject(participant_label, session_label, method=args.method):

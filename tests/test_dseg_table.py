@@ -146,6 +146,41 @@ def test_table_agrees_with_the_nidm_converter(tmp_path, method):
         assert by_count[k] == table[lab], (lab, by_count[k], table[lab])
 
 
+def test_file_format_is_lf_utf8_with_trailing_newline(tmp_path):
+    seg = _make_dseg(tmp_path / "sub-01_space-orig_dseg.nii.gz", [35, 47])
+    raw = write_dseg_tsv(seg, "fusion").read_bytes()
+    assert b"\r" not in raw
+    assert raw.endswith(b"Right-Hippocampus\n")
+    raw.decode("utf-8")
+
+
+def test_non_integer_labels_are_refused(tmp_path):
+    import nibabel as nib
+
+    seg = tmp_path / "sub-01_space-orig_dseg.nii.gz"
+    nib.save(nib.Nifti1Image(np.full((2, 2, 2), 35.5, dtype=np.float32), np.eye(4)), str(seg))
+    with pytest.raises(ValueError, match="non-integer"):
+        write_dseg_tsv(seg, "fusion")
+    assert not dseg_tsv_path(seg).exists()
+
+
+def test_stale_table_is_removed_when_the_rerun_fails(tmp_path):
+    seg = _make_dseg(tmp_path / "sub-01_space-orig_dseg.nii.gz", [16, 17])
+    assert _names(write_dseg_tsv(seg, "quick"))[17] == "Left-Hippocampus"
+    with pytest.raises(ValueError):
+        write_dseg_tsv(seg, "fusion")
+    assert list(tmp_path.glob("*.tsv*")) == []
+
+
+def test_refusal_names_the_protocol_that_accepts_the_id(tmp_path):
+    seg = _make_dseg(tmp_path / "sub-01_space-orig_dseg.nii.gz", [17])
+    with pytest.raises(ValueError) as err:
+        write_dseg_tsv(seg, "fusion")
+    text = str(err.value)
+    assert "not accepted under the 'neuromorphometrics'" in text
+    assert "17 (accepted under 'freesurfer')" in text
+
+
 def test_label_names_rejects_unknown_protocol():
     with pytest.raises(ValueError):
         label_names([35], "mni")

@@ -9,11 +9,14 @@ Names come from ``ants_seg_to_nidm.antsutils``, the same functions the NIDM
 converter calls with the same protocol, so the table and ``nidm.ttl`` cannot
 name a label differently. There is no copy of the name tables here.
 
-A label that the protocol does not name is an error, never a blank or a
-fallback name: the only way to get a wrong table is to name an id with the
-other protocol's table, and a missing name is not worse than a wrong one.
+A label that the protocol does not accept or name is an error, never a blank
+or a fallback name: naming an id with the other protocol's table gives a
+well-formed table that is wrong, which is worse than no table. A table from an
+earlier run is removed before a new one is computed, so a failed rerun cannot
+leave the old table next to the new image.
 """
 import csv
+import os
 from pathlib import Path
 
 import numpy as np
@@ -66,21 +69,29 @@ def label_names(ids, protocol):
     """
     from ants_seg_to_nidm import antsutils
 
-    if protocol not in antsutils.LABEL_PROTOCOLS:
+    accepted_by = {
+        antsutils.NEUROMORPHOMETRICS: antsutils.neuromorphometrics_ids(),
+        antsutils.FREESURFER: antsutils.FREESURFER_IDS,
+    }
+    if protocol not in accepted_by:
         raise ValueError(f"unknown label protocol {protocol!r}")
     ids = {int(i) for i in ids}
-    accepted = (antsutils.neuromorphometrics_ids()
-                if protocol == antsutils.NEUROMORPHOMETRICS
-                else antsutils.FREESURFER_IDS)
-    foreign = sorted(ids - accepted)
+    foreign = sorted(ids - accepted_by[protocol])
     names = {i: antsutils.get_id_to_struct(i, protocol=protocol)
              for i in sorted(ids - set(foreign))}
     unnamed = sorted(i for i, n in names.items() if n is None)
-    if foreign or unnamed:
+    bad = foreign + unnamed
+    if bad:
+        hints = []
+        for i in bad:
+            others = sorted(p for p, accepted in accepted_by.items()
+                            if p != protocol and i in accepted)
+            hints.append(f"{i} (accepted under {', '.join(map(repr, others))})"
+                         if others else f"{i} (accepted under neither protocol)")
         raise ValueError(
-            f"label id(s) {foreign + unnamed} have no name under the "
-            f"{protocol!r} label protocol; not writing a lookup table that "
-            "would leave them unnamed or name them with another protocol"
+            f"label id(s) not accepted under the {protocol!r} label protocol: "
+            + "; ".join(hints) + ". Not writing a lookup table that would "
+            "leave them unnamed or name them with another protocol."
         )
     return names
 
@@ -88,8 +99,13 @@ def label_names(ids, protocol):
 def write_dseg_tsv(dseg_path, method):
     """Write the lookup table for ``dseg_path`` and return its path.
 
-    One row per label present in the image, background (0) first.
+    One row per label present in the image, background (0) first. Any table
+    already next to the image is removed first and the new one is written to a
+    temporary file and renamed into place, so the file is either the correct
+    table for this image or absent.
     """
+    out = dseg_tsv_path(dseg_path)
+    out.unlink(missing_ok=True)
     if method not in LABEL_PROTOCOL_BY_METHOD:
         raise ValueError(f"no label protocol registered for method {method!r}")
     protocol = LABEL_PROTOCOL_BY_METHOD[method]
@@ -99,9 +115,13 @@ def write_dseg_tsv(dseg_path, method):
     if 0 in present:
         rows.append((0, BACKGROUND_NAME))
     rows.extend((i, names[i]) for i in present if i != 0)
-    out = dseg_tsv_path(dseg_path)
-    with open(out, "w", newline="") as fp:
-        writer = csv.writer(fp, delimiter="\t", lineterminator="\n")
-        writer.writerow(COLUMNS)
-        writer.writerows(rows)
+    tmp = out.with_name(out.name + ".tmp")
+    try:
+        with open(tmp, "w", newline="", encoding="utf-8") as fp:
+            writer = csv.writer(fp, delimiter="\t", lineterminator="\n")
+            writer.writerow(COLUMNS)
+            writer.writerows(rows)
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
     return out
