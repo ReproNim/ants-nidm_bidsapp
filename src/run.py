@@ -444,7 +444,7 @@ def create_dataset_description(output_dir, app_version, bids_dir=None):
     The dseg sidecars point at the source T1w with BIDS URIs
     (``bids:raw:<path>``), which BIDS only resolves through DatasetLinks, so
     ``bids_dir`` (the input dataset) is recorded as the ``raw`` link, as a
-    file URI of its absolute path. Under BABS this file is not part of the
+    path relative to the derivative root. Under BABS this file is not part of the
     delivered per-subject zip.
     """
     dataset_description = {
@@ -462,7 +462,9 @@ def create_dataset_description(output_dir, app_version, bids_dir=None):
     }
     
     if bids_dir is not None:
-        dataset_description["DatasetLinks"] = {"raw": Path(bids_dir).resolve().as_uri()}
+        # Relative to the derivative root, so the file carries no local path.
+        raw = os.path.relpath(Path(bids_dir).resolve(), Path(output_dir).resolve())
+        dataset_description["DatasetLinks"] = {"raw": Path(raw).as_posix()}
 
     with open(os.path.join(output_dir, 'dataset_description.json'), 'w') as f:
         json.dump(dataset_description, f, indent=4)

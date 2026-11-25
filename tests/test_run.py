@@ -1242,7 +1242,17 @@ class TestRun(unittest.TestCase):
         create_dataset_description(test_dir, "1.0.0", bids_dir=self.bids_dir)
         with open(os.path.join(test_dir, "dataset_description.json")) as f:
             desc = json.load(f)
-        self.assertEqual(desc["DatasetLinks"], {"raw": Path(self.bids_dir).resolve().as_uri()})
+        expected = os.path.relpath(Path(self.bids_dir).resolve(), Path(test_dir).resolve())
+        self.assertEqual(desc["DatasetLinks"], {"raw": Path(expected).as_posix()})
+        self.assertFalse(desc["DatasetLinks"]["raw"].startswith(("/", "file:")))
+
+    def test_dataset_description_link_for_a_bids_dir_beside_the_output(self):
+        root = Path(self.temp_dir) / "study"
+        (root / "bids").mkdir(parents=True)
+        (root / "out").mkdir()
+        create_dataset_description(root / "out", "1.0.0", bids_dir=root / "bids")
+        desc = json.loads((root / "out" / "dataset_description.json").read_text())
+        self.assertEqual(desc["DatasetLinks"], {"raw": "../bids"})
 
     def test_process_participant_skip_nidm_leaves_segmentation_result_alone(self):
         """--skip-nidm must not call nidm_conversion, and a successful

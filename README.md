@@ -456,10 +456,13 @@ per label present in the image, plus `0` as `Background`. The names are the
 ones `nidm.ttl` uses, from the table for the method that made the image. The
 app stops with an error rather than write a table if the image holds an id
 the method's table does not accept; the message names the protocol that does.
-A table left by an earlier run is deleted first, so a failed rerun never leaves
-the old one beside the new image. With `--skip-ants`, the table is written for
-the existing `dseg` in `--ants-input` (by the `--method` you give), which is how
-a derivative made before this table existed gets one.
+When a run writes a new `dseg` it deletes the table of the old one first, so a
+failed rerun never leaves the old table beside the new image. With
+`--skip-ants`, the table is written for the existing `dseg` in `--ants-input`
+(by the `--method` you give), which is how a derivative made before this table
+existed gets one; a refusal there (wrong `--method`) leaves an existing table
+untouched. `--ants-input` must be writable under `--skip-ants`: `nidm.ttl`,
+`processing_summary.json` and the table are written there.
 
 The table and `nidm.ttl` agree on structure *names*. They do not agree on
 numbers under `fusion`: the `ants:structure_id` values in `ants_cde.ttl` are
@@ -470,7 +473,8 @@ hippocampi 17/53) even when the `dseg` index is the Neuromorphometrics one
 `SpatialReference` is the BIDS URI of the T1w (`bids:raw:<path>`), as in
 `Sources`. BIDS resolves a named dataset like `raw` through `DatasetLinks` in
 `dataset_description.json`, so standalone runs write
-`"DatasetLinks": {"raw": "<file URI of the BIDS input directory>"}` there. Under
+`"DatasetLinks": {"raw": "<path from the output directory to the BIDS input>"}`
+there (for example `../bids`; a relative path, so no local path is recorded). Under
 BABS the derivative root's `dataset_description.json` is not part of the
 per-subject zip, so a delivered subject carries the URI without the link.
 `BIDSVersion` stays 1.8.0.

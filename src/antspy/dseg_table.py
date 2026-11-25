@@ -11,9 +11,9 @@ name a label differently. There is no copy of the name tables here.
 
 A label that the protocol does not accept or name is an error, never a blank
 or a fallback name: naming an id with the other protocol's table gives a
-well-formed table that is wrong, which is worse than no table. A table from an
-earlier run is removed before a new one is computed, so a failed rerun cannot
-leave the old table next to the new image.
+well-formed table that is wrong, which is worse than no table. A refusal leaves
+any existing table untouched; the code that writes a new dseg deletes the table
+of the old one (see ``ANTsSegmentation._organize_bids_output``).
 """
 import csv
 import os
@@ -82,12 +82,14 @@ def label_names(ids, protocol):
     unnamed = sorted(i for i, n in names.items() if n is None)
     bad = foreign + unnamed
     if bad:
-        hints = []
+        groups = {}
         for i in bad:
-            others = sorted(p for p, accepted in accepted_by.items()
-                            if p != protocol and i in accepted)
-            hints.append(f"{i} (accepted under {', '.join(map(repr, others))})"
-                         if others else f"{i} (accepted under neither protocol)")
+            others = tuple(sorted(p for p, accepted in accepted_by.items()
+                                  if p != protocol and i in accepted))
+            groups.setdefault(others, []).append(i)
+        hints = [f"{', '.join(map(str, ids))} (accepted under "
+                 + (", ".join(map(repr, others)) if others else "neither protocol") + ")"
+                 for others, ids in groups.items()]
         raise ValueError(
             f"label id(s) not accepted under the {protocol!r} label protocol: "
             + "; ".join(hints) + ". Not writing a lookup table that would "
@@ -100,12 +102,13 @@ def write_dseg_tsv(dseg_path, method):
     """Write the lookup table for ``dseg_path`` and return its path.
 
     One row per label present in the image, background (0) first. Any table
-    already next to the image is removed first and the new one is written to a
-    temporary file and renamed into place, so the file is either the correct
-    table for this image or absent.
+    already next to the image is replaced only after the new names are
+    computed and validated (a refusal leaves it untouched, which matters when
+    an existing derivative is re-read with the wrong method), and the new one
+    is written to a temporary file and renamed into place. Deleting the table
+    of an older image is the caller's job when it writes a new image.
     """
     out = dseg_tsv_path(dseg_path)
-    out.unlink(missing_ok=True)
     if method not in LABEL_PROTOCOL_BY_METHOD:
         raise ValueError(f"no label protocol registered for method {method!r}")
     protocol = LABEL_PROTOCOL_BY_METHOD[method]

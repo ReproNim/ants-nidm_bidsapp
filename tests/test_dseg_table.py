@@ -164,12 +164,15 @@ def test_non_integer_labels_are_refused(tmp_path):
     assert not dseg_tsv_path(seg).exists()
 
 
-def test_stale_table_is_removed_when_the_rerun_fails(tmp_path):
-    seg = _make_dseg(tmp_path / "sub-01_space-orig_dseg.nii.gz", [16, 17])
-    assert _names(write_dseg_tsv(seg, "quick"))[17] == "Left-Hippocampus"
+def test_refused_rerun_keeps_the_existing_table_byte_identical(tmp_path):
+    """--skip-ants with the wrong --method must not destroy the correct table."""
+    seg = _make_dseg(tmp_path / "sub-01_space-orig_dseg.nii.gz", [35, 47])
+    table = write_dseg_tsv(seg, "fusion")
+    before = table.read_bytes()
     with pytest.raises(ValueError):
-        write_dseg_tsv(seg, "fusion")
-    assert list(tmp_path.glob("*.tsv*")) == []
+        write_dseg_tsv(seg, "quick")
+    assert table.read_bytes() == before
+    assert list(tmp_path.glob("*.tmp")) == []
 
 
 def test_refusal_names_the_protocol_that_accepts_the_id(tmp_path):
@@ -179,6 +182,15 @@ def test_refusal_names_the_protocol_that_accepts_the_id(tmp_path):
     text = str(err.value)
     assert "not accepted under the 'neuromorphometrics'" in text
     assert "17 (accepted under 'freesurfer')" in text
+
+
+def test_refusal_message_has_one_clause_per_protocol(tmp_path):
+    seg = _make_dseg(tmp_path / "sub-01_space-orig_dseg.nii.gz", [16, 17, 53, 9999])
+    with pytest.raises(ValueError) as err:
+        write_dseg_tsv(seg, "fusion")
+    text = str(err.value)
+    assert text.count("accepted under 'freesurfer'") == 1
+    assert "(accepted under neither protocol)" in text
 
 
 def test_label_names_rejects_unknown_protocol():
