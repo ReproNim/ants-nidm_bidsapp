@@ -410,7 +410,8 @@ output_dir/
 ├── sub-XX/                                     # Single-session datasets
 │   ├── anat/
 │   │   ├── sub-XX_space-orig_dseg.nii.gz       # Label image, in the T1w's space
-│   │   ├── sub-XX_space-orig_dseg.json         # Sources: the T1w it came from
+│   │   ├── sub-XX_space-orig_dseg.tsv          # Label lookup table: index, name
+│   │   ├── sub-XX_space-orig_dseg.json         # Sources, SpatialReference: the T1w it came from
 │   │   └── sub-XX_space-orig_label-<id>_probseg.nii.gz   # Per-label posteriors (fusion only)
 │   ├── stats/
 │   │   ├── sub-XX_antslabelstats.csv           # Label, VolumeInVoxels, Volume_mm3
@@ -448,8 +449,12 @@ methods. Subcortical ids differ: `fusion` uses the Neuromorphometrics
 FreeSurfer aseg numbering. The brain stem, for example, is 35 in one and 16 in
 the other, and each id exists in both tables with different meanings. The
 NIDM output names structures with the correct table for the method that
-produced them; if you read the CSVs or `dseg` images directly, use the table
-that matches the method. The mapping between the two is in
+produced them. Each `dseg` image has a BIDS lookup table next to it,
+`sub-XX[_ses-YY]_space-orig_dseg.tsv`, with columns `index` and `name`: one row
+per label present in the image, plus `0` as `Background`. The names are the
+ones `nidm.ttl` uses, from the table for the method that made the image. The
+app stops with an error rather than write a table if the image holds an id the
+method's table does not name. The mapping between the two is in
 `src/antspy/label_vocabulary.py`.
 
 ## Validation harnesses
