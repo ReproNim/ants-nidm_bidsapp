@@ -281,9 +281,9 @@ def get_version_info(app_version):
     """Version provenance for the delivered outputs.
 
     Mirrors the sibling freesurfer-nidm app's version_info block so the two
-    derivatives can be compared. "ants" is the ANTsPy version (it runs the joint
-    label fusion), "ants-binaries" the ANTs 2.x binaries that do bias correction
-    and brain extraction, "fireants" the registration engine.
+    derivatives can be compared. "ants" is the ANTsPy version (N4 and, under fusion, the joint
+    label fusion), "ants-binaries" the ANTs 2.x binaries behind brain extraction
+    (antsBrainExtraction.sh), "fireants" the registration engine.
     """
     return {
         "ants-nidm": {

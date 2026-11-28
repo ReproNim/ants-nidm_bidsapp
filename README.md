@@ -495,7 +495,7 @@ the analysis-software role in a qualified association.
 
 | Agent | Version |
 |---|---|
-| `ANTs` (the `nidm:ANTS` agent) | the ANTs binaries that do bias correction and brain extraction, parsed from `antsRegistration --version` |
+| `ANTs` (the `nidm:ANTS` agent) | the ANTs binaries that run brain extraction (`antsBrainExtraction.sh`), parsed from `antsRegistration --version` |
 | `ANTsPy` | the `antspyx` package: image reading and writing and N4 bias correction under both methods, and the joint label fusion under `--method fusion` |
 | `FireANTs` | the registration engine (package metadata) |
 | `ants-nidm_bidsapp` | this app |
