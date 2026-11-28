@@ -254,28 +254,123 @@ class TestRun(unittest.TestCase):
         cmd = self._run_conversion_capturing_cmd("some-future-method")
         self.assertNotIn("--label-protocol", cmd)
 
-    def test_versions_reach_the_converter(self):
-        """The delivered nidm.ttl must say which ANTs and which app version
-        produced the stats; the converter only writes what it is passed."""
-        from src.run import APP_VERSION
-        with patch('src.run._ants_version', return_value="9.8.7"):
-            cmd = self._run_conversion_capturing_cmd("fusion")
-        self.assertEqual(cmd[cmd.index("--ants-version") + 1], "9.8.7")
-        self.assertEqual(cmd[cmd.index("--app-version") + 1], APP_VERSION)
+    CURRENT = {"_ants_binary_version": "2.5.4", "_ants_version": "0.6.1",
+               "_fireants_version": "1.5.0"}
 
-    def test_unknown_ants_version_is_not_passed(self):
+    def _patch_current_versions(self, **override):
+        from contextlib import ExitStack
+        stack = ExitStack()
+        for name, value in {**self.CURRENT, **override}.items():
+            stack.enter_context(patch(f'src.run.{name}', return_value=value))
+        return stack
+
+    def test_versions_reach_the_converter(self):
+        """The delivered nidm.ttl must say which ANTs binaries, ANTsPy, FireANTs
+        and app version produced the stats; the converter writes what it is passed."""
+        from src.run import APP_VERSION
+        with self._patch_current_versions():
+            cmd = self._run_conversion_capturing_cmd("fusion")
+        self.assertEqual(cmd[cmd.index("--ants-version") + 1], "2.5.4")
+        pairs = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--software-version"]
+        self.assertEqual(sorted(pairs), sorted([
+            "ANTsPy=0.6.1", "FireANTs=1.5.0", f"ants-nidm_bidsapp={APP_VERSION}"]))
+
+    def test_unknown_versions_are_not_passed(self):
         """get_version_info writes "unknown" to processing_summary.json; the
-        NIDM gets no ANTs version rather than that placeholder."""
-        with patch('src.run._ants_version', return_value=None):
+        NIDM gets no version rather than that placeholder."""
+        with self._patch_current_versions(_ants_binary_version=None, _ants_version=None,
+                                          _fireants_version=None):
             cmd = self._run_conversion_capturing_cmd("fusion")
         self.assertNotIn("--ants-version", cmd)
-        self.assertIn("--app-version", cmd)
+        pairs = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--software-version"]
+        self.assertEqual(len(pairs), 1)
+        self.assertTrue(pairs[0].startswith("ants-nidm_bidsapp="))
 
     def test_ants_version_is_read_from_antspy(self):
         from src.run import _ants_version
         with patch('src.run.ants') as fake_ants:
             fake_ants.__version__ = "1.2.3"
             self.assertEqual(_ants_version(), "1.2.3")
+
+    def test_ants_binary_version_is_parsed_from_the_version_line(self):
+        from src.run import _ants_binary_version
+        out = MagicMock(stdout="ANTs Version: v2.5.4.post2-gabc123\nCompiled: Jan 1 2025\n", stderr="")
+        with patch('src.run.shutil.which', return_value="/opt/ants-bin/antsRegistration"), \
+             patch('src.run.subprocess.run', return_value=out):
+            self.assertEqual(_ants_binary_version(), "2.5.4.post2-gabc123")
+
+    def test_ants_binary_version_is_none_without_a_usable_binary(self):
+        from src.run import _ants_binary_version
+        garbage = MagicMock(stdout="usage: antsRegistration ...", stderr="")
+        with patch('src.run.shutil.which', return_value=None):
+            self.assertIsNone(_ants_binary_version())
+        with patch('src.run.shutil.which', return_value="/x/antsRegistration"), \
+             patch('src.run.subprocess.run', return_value=garbage):
+            self.assertIsNone(_ants_binary_version())
+        with patch('src.run.shutil.which', return_value="/x/antsRegistration"), \
+             patch('src.run.subprocess.run', side_effect=OSError("boom")):
+            self.assertIsNone(_ants_binary_version())
+
+    def _process_participant_args(self, skip_ants, ants_input=None):
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            bids_dir=self.bids_dir, output_dir=self.output_dir, participant_label="01",
+            session_label=None, modality="T1w", max_voxel_size=2.0, method="fusion",
+            skip_nidm=False, skip_ants=skip_ants, ants_input=ants_input, num_threads=1,
+            verbose=True, skip_bids_validation=True, nidm_input_dir=None, device="cuda",
+            fireants_batch_size=5, label_interpolation="genericlabel")
+
+    def _run_process_participant(self, args):
+        with patch('src.run.ANTsSegmentation'), \
+             patch('src.run.nidm_conversion', return_value=True) as mock_nidm, \
+             patch('bids.BIDSLayout') as MockBIDSLayout:
+            layout = MagicMock()
+            layout.get_subjects.return_value = ['01']
+            layout.get.return_value = []
+            MockBIDSLayout.return_value = layout
+            self.assertEqual(process_participant(args, self.logger), 0)
+        return mock_nidm.call_args.kwargs
+
+    def test_process_participant_passes_this_runs_versions_to_the_converter(self):
+        from src.run import APP_VERSION, converter_version_options
+        with self._patch_current_versions():
+            kwargs = self._run_process_participant(self._process_participant_args(False))
+        self.assertIsNotNone(kwargs["version_info"])
+        self.assertEqual(kwargs["version_info"]["ants-binaries"]["version"], "2.5.4")
+        self.assertIn("--ants-version", converter_version_options(kwargs["version_info"]))
+
+    def test_skip_ants_passes_the_recorded_versions_not_the_current_ones(self):
+        """The existing segmentation was made by earlier software; stamping the
+        current versions on it would be a false statement."""
+        from src.run import converter_version_options
+        existing = os.path.join(self.temp_dir, "existing_derivatives")
+        subject_dir = os.path.join(existing, "sub-01")
+        os.makedirs(subject_dir)
+        recorded = {"ants-nidm": {"version": "0.2.0"}, "ants": {"version": "0.5.0"},
+                    "ants-binaries": {"version": "2.4.0"}, "fireants": {"version": "unknown"}}
+        with open(os.path.join(subject_dir, "processing_summary.json"), "w") as f:
+            json.dump({"version_info": recorded}, f)
+        with self._patch_current_versions():
+            kwargs = self._run_process_participant(
+                self._process_participant_args(True, existing))
+        self.assertEqual(kwargs["version_info"], recorded)
+        options = converter_version_options(kwargs["version_info"])
+        self.assertEqual(options, ["--ants-version", "2.4.0", "--software-version",
+                                   "ANTsPy=0.5.0", "--software-version",
+                                   "ants-nidm_bidsapp=0.2.0"])
+        # the summary keeps the earlier run's versions too
+        with open(os.path.join(subject_dir, "processing_summary.json")) as f:
+            self.assertEqual(json.load(f)["version_info"], recorded)
+
+    def test_skip_ants_without_a_recorded_summary_passes_no_versions(self):
+        from src.run import converter_version_options
+        existing = os.path.join(self.temp_dir, "existing_derivatives")
+        os.makedirs(existing)
+        with self._patch_current_versions():
+            kwargs = self._run_process_participant(
+                self._process_participant_args(True, existing))
+        self.assertEqual(kwargs["version_info"], {})
+        self.assertEqual(converter_version_options(kwargs["version_info"]), [])
 
     def test_every_cli_method_has_a_protocol(self):
         """A new --method choice that nobody maps here would be named with the

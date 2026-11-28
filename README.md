@@ -485,13 +485,24 @@ conversion is done by the
 [`ants_seg_to_nidm`](https://github.com/yibeichan/ants_seg_to_nidm) submodule.
 
 The software that produced the measures is recorded as `prov:SoftwareAgent`s
-associated with the stats activity, each with a `nidm:softwareVersion`
-(`nidm:NIDM_0000122`) string: the ANTs agent carries the ANTsPy (`antspyx`)
-version, and a second agent (`dct:title "ants-nidm_bidsapp"`) carries this
-app's version. The ANTsPy version is the package that drives the
-segmentation, not the version of the ANTs binaries bundled in the container
-(2.5.4, see the image definition). If the ANTsPy version cannot be read, no
-ANTs version is written.
+associated with the stats activity, each with `rdfs:label`/`schema:name` and a
+`schema:softwareVersion` string (the pattern PyNIDM 5 writes and queries):
+
+| Agent | Version |
+|---|---|
+| `ANTs` (the `nidm:ANTS` agent) | the ANTs binaries that do bias correction and brain extraction, parsed from `antsRegistration --version` |
+| `ANTsPy` | the `antspyx` package, which runs the joint label fusion |
+| `FireANTs` | the registration engine (package metadata) |
+| `ants-nidm_bidsapp` | this app |
+
+A version that cannot be determined (no binary on the path, unparsable output,
+package not installed) is left out. The same values are written under
+`version_info` in `processing_summary.json`.
+
+With `--skip-ants` the segmentation was made by an earlier run, so the current
+versions are not recorded: the versions come from the subject's existing
+`processing_summary.json` (which is left as it was), and if there is none, no
+version is written, including the app's.
 
 ## Contributing
 
