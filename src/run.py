@@ -12,6 +12,8 @@ from pathlib import Path
 import shutil
 from datetime import datetime
 import shlex
+import importlib.metadata
+import re
 import subprocess
 from bids import BIDSLayout
 import ants
@@ -234,18 +236,55 @@ def fail_on_nidm_input_without_subject(nidm_input_file, bids_subject, log_prefix
     return True
 
 
+def _ants_version():
+    """The ANTsPy (antspyx) version, or None when it cannot be read."""
+    try:
+        return str(ants.__version__)
+    except Exception:
+        return None
+
+
+ANTS_VERSION_LINE = re.compile(r"ANTs Version:\s*v?(\S+)")
+
+
+def _ants_binary_version():
+    """The version of the ANTs binaries (N4, antsBrainExtraction.sh, ...), or None.
+
+    Parsed from the "ANTs Version: x.y.z" line of ``antsRegistration
+    --version``, looked up under $ANTSPATH first. No binary, a failing run or
+    output without that line gives None: the NIDM then records no ANTs version
+    rather than another package's number.
+    """
+    search = os.pathsep.join(p for p in (os.environ.get("ANTSPATH"), os.environ.get("PATH")) if p)
+    exe = shutil.which("antsRegistration", path=search)
+    if exe is None:
+        return None
+    try:
+        result = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = ANTS_VERSION_LINE.search((result.stdout or "") + "\n" + (result.stderr or ""))
+    return match.group(1) if match else None
+
+
+def _fireants_version():
+    """The installed FireANTs version, or None. Read from the package metadata so
+    that torch is not imported here (src/registration/fireants.py is the only
+    importer of fireants)."""
+    try:
+        return importlib.metadata.version("fireants")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
 def get_version_info(app_version):
     """Version provenance for the delivered outputs.
 
     Mirrors the sibling freesurfer-nidm app's version_info block so the two
-    derivatives can be compared. ANTs' version comes from ANTsPy rather than a
-    base image, since that is what actually performs the segmentation.
+    derivatives can be compared. "ants" is the ANTsPy version (N4 and, under fusion, the joint
+    label fusion), "ants-binaries" the ANTs 2.x binaries behind brain extraction
+    (antsBrainExtraction.sh), "fireants" the registration engine.
     """
-    try:
-        ants_version = ants.__version__
-    except Exception:
-        ants_version = "unknown"
-
     return {
         "ants-nidm": {
             "version": app_version,
@@ -253,14 +292,65 @@ def get_version_info(app_version):
             "timestamp": datetime.now().isoformat(),
         },
         "ants": {
-            "version": ants_version,
+            "version": _ants_version() or "unknown",
             "source": "antspyx",
+        },
+        "ants-binaries": {
+            "version": _ants_binary_version() or "unknown",
+            "source": "antsRegistration --version",
+        },
+        "fireants": {
+            "version": _fireants_version() or "unknown",
+            "source": "fireants",
         },
         "python": {
             "version": sys.version,
             "packages": {},
         },
     }
+
+
+def read_recorded_version_info(subject_dir):
+    """version_info from the subject's existing processing_summary.json, or None."""
+    try:
+        with open(Path(subject_dir) / "processing_summary.json") as f:
+            info = json.load(f).get("version_info")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return info if isinstance(info, dict) else None
+
+
+def converter_version_options(version_info):
+    """The converter's version flags for a version_info block.
+
+    Entries that are missing or "unknown" produce no flag.
+    """
+    def version_of(key):
+        entry = version_info.get(key)
+        version = entry.get("version") if isinstance(entry, dict) else None
+        return version if isinstance(version, str) and version.strip() and version != "unknown" else None
+
+    options = []
+    if version_of("ants-binaries"):
+        options += ["--ants-version", version_of("ants-binaries")]
+    for key, name in (("ants", "ANTsPy"), ("fireants", "FireANTs"),
+                      ("ants-nidm", "ants-nidm_bidsapp")):
+        if version_of(key):
+            options += ["--software-version", f"{name}={version_of(key)}"]
+    return options
+
+
+def segmentation_version_info(args, subject_dir, app_version):
+    """version_info for the software that produced the segmentation being converted.
+
+    A run that segments reports the versions it ran. With --skip-ants the
+    segmentation and its stats come from an earlier run, so the current
+    versions would be a false claim: the earlier run's recorded version_info
+    is used if it exists, and nothing otherwise (``{}``).
+    """
+    if args.skip_ants:
+        return read_recorded_version_info(subject_dir) or {}
+    return get_version_info(app_version)
 
 
 def _failure_reason(segmenter):
@@ -296,7 +386,8 @@ def resolve_anat_choice(args, segmenter, derivatives_dir, bids_subject, bids_ses
 
 def save_processing_summary(logger, subject_dir, bids_subject, bids_session,
                             app_version, succeeded, nidm_written,
-                            bids_dir=None, anat_choice=None, failure_reason=None):
+                            bids_dir=None, anat_choice=None, failure_reason=None,
+                            version_info=None):
     """Write processing_summary.json inside the subject directory.
 
     BABS zips only sub-<id>/, so anything written outside it is dropped from the
@@ -320,7 +411,8 @@ def save_processing_summary(logger, subject_dir, bids_subject, bids_session,
         "failure_list": [] if succeeded else [subject_label],
         "skipped_list": [],
         "nidm_written": nidm_written,
-        "version_info": get_version_info(app_version),
+        "version_info": (get_version_info(app_version) if version_info is None
+                         else version_info),
     }
     if anat_choice is not None:
         if anat_choice.chosen is not None:
@@ -575,7 +667,7 @@ LABEL_PROTOCOL_BY_METHOD = {
 
 def nidm_conversion(logger, derivatives_dir, bids_subject, nidm_input_file=None,
                     bids_session=None, verbose=False, input_file=None,
-                    method=None):
+                    method=None, version_info=None):
     """Convert ANTs segmentation outputs to NIDM format.
 
     Writes ``nidm.ttl`` (and the shared ``ants_cde.ttl`` vocabulary, which
@@ -596,6 +688,9 @@ def nidm_conversion(logger, derivatives_dir, bids_subject, nidm_input_file=None,
             to pick the label protocol the converter names structures with. An
             unrecognised or absent method falls back to FreeSurfer, which is
             what every caller got before the protocol existed.
+        version_info (dict or None): version_info of the software that produced
+            the segmentation (see get_version_info), recorded in the NIDM. None
+            means this run's own versions; ``{}`` records none.
     Returns:
         bool: True if conversion succeeded, False otherwise
     """
@@ -651,6 +746,12 @@ def nidm_conversion(logger, derivatives_dir, bids_subject, nidm_input_file=None,
             "-subjid", converter_subject_id(bids_subject),
             "-o", nidm_output_str
         ]
+
+        # Versions of the software that produced the stats, recorded in the
+        # NIDM. Not passed when unknown: the converter then writes none.
+        if version_info is None:
+            version_info = get_version_info(APP_VERSION)
+        cmd.extend(converter_version_options(version_info))
 
         label_protocol = LABEL_PROTOCOL_BY_METHOD.get(method)
         if label_protocol is None:
@@ -782,6 +883,10 @@ def process_participant(args, logger):
                                       bids_subject, bids_session, logger)
     input_file = anat_choice.chosen
 
+    # Versions of what produced the segmentation (the recorded ones under --skip-ants)
+    version_info = segmentation_version_info(
+        args, subject_output_dir(derivatives_dir, bids_subject, bids_session), APP_VERSION)
+
     # Convert segmentation to NIDM if requested and segmentation succeeded (or skipped)
     if success and not args.skip_nidm:
         success = nidm_conversion(
@@ -793,6 +898,7 @@ def process_participant(args, logger):
             verbose=args.verbose,
             input_file=input_file,
             method=args.method,
+            version_info=version_info,
         )
     
     save_processing_summary(
@@ -806,6 +912,7 @@ def process_participant(args, logger):
         bids_dir=args.bids_dir,
         anat_choice=anat_choice,
         failure_reason=_failure_reason(segmenter),
+        version_info=version_info,
     )
 
     logger.info(f"Participant level analysis complete. Processing {'succeeded' if success else 'failed'}")
@@ -893,6 +1000,10 @@ def process_session(args, logger):
                                       bids_subject, bids_session, logger)
     input_file = anat_choice.chosen
 
+    # Versions of what produced the segmentation (the recorded ones under --skip-ants)
+    version_info = segmentation_version_info(
+        args, subject_output_dir(derivatives_dir, bids_subject, bids_session), APP_VERSION)
+
     # Convert segmentation to NIDM if requested and segmentation succeeded (or skipped)
     if success and not args.skip_nidm:
         success = nidm_conversion(
@@ -904,6 +1015,7 @@ def process_session(args, logger):
             verbose=args.verbose,
             input_file=input_file,
             method=args.method,
+            version_info=version_info,
         )
     
     save_processing_summary(
@@ -917,6 +1029,7 @@ def process_session(args, logger):
         bids_dir=args.bids_dir,
         anat_choice=anat_choice,
         failure_reason=_failure_reason(segmenter),
+        version_info=version_info,
     )
 
     logger.info(f"Session level analysis complete. Processing {'succeeded' if success else 'failed'}")

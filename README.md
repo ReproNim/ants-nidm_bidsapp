@@ -484,6 +484,32 @@ app's measures added: one volume per labelled structure, plus `BVOL` and
 conversion is done by the
 [`ants_seg_to_nidm`](https://github.com/yibeichan/ants_seg_to_nidm) submodule.
 
+The software that produced the measures is recorded as `prov:SoftwareAgent`s
+associated with the stats activity, each with `rdfs:label`/`schema:name` and a
+`schema:softwareVersion` string (the pattern PyNIDM 5 writes and queries).
+Of PyNIDM 5's queries, `sparql_get_export_provenance` matches except for its
+`prov:startedAtTime` clause (no start time is recorded, deliberately), and
+`sparql_get_derivative_software` does not match, because the stats entity is a
+`nidm:ANTSStatsCollection`, not a `nidm:Derivative`. Only the ANTs agent has
+the analysis-software role in a qualified association.
+
+| Agent | Version |
+|---|---|
+| `ANTs` (the `nidm:ANTS` agent) | the ANTs binaries that run brain extraction (`antsBrainExtraction.sh`), parsed from `antsRegistration --version` |
+| `ANTsPy` | the `antspyx` package: image reading and writing and N4 bias correction under both methods, and the joint label fusion under `--method fusion` |
+| `FireANTs` | the registration engine (package metadata) |
+| `ants-nidm_bidsapp` | this app |
+
+A version that cannot be determined (no binary on the path, unparsable output,
+package not installed) is left out. The same values are written under
+`version_info` in `processing_summary.json`.
+
+With `--skip-ants` the segmentation was made by an earlier run, so the current
+versions are not recorded: the versions come from the subject's existing
+`processing_summary.json`, and if there is none, no version is written,
+including the app's. The summary written by that run keeps an existing
+`version_info` as it was, and writes `version_info: {}` when there was none.
+
 ## Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request. 
