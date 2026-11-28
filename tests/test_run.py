@@ -372,6 +372,45 @@ class TestRun(unittest.TestCase):
         self.assertEqual(kwargs["version_info"], {})
         self.assertEqual(converter_version_options(kwargs["version_info"]), [])
 
+    def _run_process_session(self, skip_ants, ants_input=None):
+        args = self._process_participant_args(skip_ants, ants_input)
+        args.session_label = "01"
+        with patch('src.run.ANTsSegmentation'), \
+             patch('src.run.nidm_conversion', return_value=True) as mock_nidm, \
+             patch('bids.BIDSLayout') as MockBIDSLayout:
+            layout = MagicMock()
+            layout.get_subjects.return_value = ['01']
+            layout.get_sessions.return_value = ['01']
+            layout.get.return_value = []
+            MockBIDSLayout.return_value = layout
+            self.assertEqual(process_session(args, self.logger), 0)
+        return mock_nidm.call_args.kwargs
+
+    def test_session_skip_ants_passes_the_recorded_versions_not_the_current_ones(self):
+        from src.run import converter_version_options
+        existing = os.path.join(self.temp_dir, "existing_derivatives")
+        session_dir = os.path.join(existing, "sub-01", "ses-01")
+        os.makedirs(session_dir)
+        recorded = {"ants-nidm": {"version": "0.2.0"}, "ants": {"version": "0.5.0"},
+                    "ants-binaries": {"version": "2.4.0"}}
+        with open(os.path.join(session_dir, "processing_summary.json"), "w") as f:
+            json.dump({"version_info": recorded}, f)
+        with self._patch_current_versions():
+            kwargs = self._run_process_session(True, existing)
+        self.assertEqual(kwargs["version_info"], recorded)
+        self.assertNotIn("1.5.0", " ".join(converter_version_options(kwargs["version_info"])))
+        with open(os.path.join(session_dir, "processing_summary.json")) as f:
+            self.assertEqual(json.load(f)["version_info"], recorded)
+
+    def test_session_skip_ants_without_a_recorded_summary_passes_no_versions(self):
+        from src.run import converter_version_options
+        existing = os.path.join(self.temp_dir, "existing_derivatives")
+        os.makedirs(existing)
+        with self._patch_current_versions():
+            kwargs = self._run_process_session(True, existing)
+        self.assertEqual(kwargs["version_info"], {})
+        self.assertEqual(converter_version_options(kwargs["version_info"]), [])
+
     def test_every_cli_method_has_a_protocol(self):
         """A new --method choice that nobody maps here would be named with the
         wrong table by default, silently."""

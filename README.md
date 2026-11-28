@@ -486,12 +486,17 @@ conversion is done by the
 
 The software that produced the measures is recorded as `prov:SoftwareAgent`s
 associated with the stats activity, each with `rdfs:label`/`schema:name` and a
-`schema:softwareVersion` string (the pattern PyNIDM 5 writes and queries):
+`schema:softwareVersion` string (the pattern PyNIDM 5 writes and queries).
+Of PyNIDM 5's queries, `sparql_get_export_provenance` matches except for its
+`prov:startedAtTime` clause (no start time is recorded, deliberately), and
+`sparql_get_derivative_software` does not match, because the stats entity is a
+`nidm:ANTSStatsCollection`, not a `nidm:Derivative`. Only the ANTs agent has
+the analysis-software role in a qualified association.
 
 | Agent | Version |
 |---|---|
 | `ANTs` (the `nidm:ANTS` agent) | the ANTs binaries that do bias correction and brain extraction, parsed from `antsRegistration --version` |
-| `ANTsPy` | the `antspyx` package, which runs the joint label fusion |
+| `ANTsPy` | the `antspyx` package: image reading and writing and N4 bias correction under both methods, and the joint label fusion under `--method fusion` |
 | `FireANTs` | the registration engine (package metadata) |
 | `ants-nidm_bidsapp` | this app |
 
@@ -501,8 +506,9 @@ package not installed) is left out. The same values are written under
 
 With `--skip-ants` the segmentation was made by an earlier run, so the current
 versions are not recorded: the versions come from the subject's existing
-`processing_summary.json` (which is left as it was), and if there is none, no
-version is written, including the app's.
+`processing_summary.json`, and if there is none, no version is written,
+including the app's. The summary written by that run keeps an existing
+`version_info` as it was, and writes `version_info: {}` when there was none.
 
 ## Contributing
 
