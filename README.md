@@ -484,6 +484,15 @@ app's measures added: one volume per labelled structure, plus `BVOL` and
 conversion is done by the
 [`ants_seg_to_nidm`](https://github.com/yibeichan/ants_seg_to_nidm) submodule.
 
+The software that produced the measures is recorded as `prov:SoftwareAgent`s
+associated with the stats activity, each with a `nidm:softwareVersion`
+(`nidm:NIDM_0000122`) string: the ANTs agent carries the ANTsPy (`antspyx`)
+version, and a second agent (`dct:title "ants-nidm_bidsapp"`) carries this
+app's version. The ANTsPy version is the package that drives the
+segmentation, not the version of the ANTs binaries bundled in the container
+(2.5.4, see the image definition). If the ANTsPy version cannot be read, no
+ANTs version is written.
+
 ## Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request. 

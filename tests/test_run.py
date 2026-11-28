@@ -254,6 +254,29 @@ class TestRun(unittest.TestCase):
         cmd = self._run_conversion_capturing_cmd("some-future-method")
         self.assertNotIn("--label-protocol", cmd)
 
+    def test_versions_reach_the_converter(self):
+        """The delivered nidm.ttl must say which ANTs and which app version
+        produced the stats; the converter only writes what it is passed."""
+        from src.run import APP_VERSION
+        with patch('src.run._ants_version', return_value="9.8.7"):
+            cmd = self._run_conversion_capturing_cmd("fusion")
+        self.assertEqual(cmd[cmd.index("--ants-version") + 1], "9.8.7")
+        self.assertEqual(cmd[cmd.index("--app-version") + 1], APP_VERSION)
+
+    def test_unknown_ants_version_is_not_passed(self):
+        """get_version_info writes "unknown" to processing_summary.json; the
+        NIDM gets no ANTs version rather than that placeholder."""
+        with patch('src.run._ants_version', return_value=None):
+            cmd = self._run_conversion_capturing_cmd("fusion")
+        self.assertNotIn("--ants-version", cmd)
+        self.assertIn("--app-version", cmd)
+
+    def test_ants_version_is_read_from_antspy(self):
+        from src.run import _ants_version
+        with patch('src.run.ants') as fake_ants:
+            fake_ants.__version__ = "1.2.3"
+            self.assertEqual(_ants_version(), "1.2.3")
+
     def test_every_cli_method_has_a_protocol(self):
         """A new --method choice that nobody maps here would be named with the
         wrong table by default, silently."""

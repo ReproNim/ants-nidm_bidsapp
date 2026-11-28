@@ -234,6 +234,14 @@ def fail_on_nidm_input_without_subject(nidm_input_file, bids_subject, log_prefix
     return True
 
 
+def _ants_version():
+    """The ANTsPy (antspyx) version, or None when it cannot be read."""
+    try:
+        return str(ants.__version__)
+    except Exception:
+        return None
+
+
 def get_version_info(app_version):
     """Version provenance for the delivered outputs.
 
@@ -241,10 +249,7 @@ def get_version_info(app_version):
     derivatives can be compared. ANTs' version comes from ANTsPy rather than a
     base image, since that is what actually performs the segmentation.
     """
-    try:
-        ants_version = ants.__version__
-    except Exception:
-        ants_version = "unknown"
+    ants_version = _ants_version() or "unknown"
 
     return {
         "ants-nidm": {
@@ -575,7 +580,7 @@ LABEL_PROTOCOL_BY_METHOD = {
 
 def nidm_conversion(logger, derivatives_dir, bids_subject, nidm_input_file=None,
                     bids_session=None, verbose=False, input_file=None,
-                    method=None):
+                    method=None, app_version=APP_VERSION):
     """Convert ANTs segmentation outputs to NIDM format.
 
     Writes ``nidm.ttl`` (and the shared ``ants_cde.ttl`` vocabulary, which
@@ -596,6 +601,8 @@ def nidm_conversion(logger, derivatives_dir, bids_subject, nidm_input_file=None,
             to pick the label protocol the converter names structures with. An
             unrecognised or absent method falls back to FreeSurfer, which is
             what every caller got before the protocol existed.
+        app_version (str): Version of this app, recorded in the NIDM next to
+            the ANTsPy version.
     Returns:
         bool: True if conversion succeeded, False otherwise
     """
@@ -651,6 +658,13 @@ def nidm_conversion(logger, derivatives_dir, bids_subject, nidm_input_file=None,
             "-subjid", converter_subject_id(bids_subject),
             "-o", nidm_output_str
         ]
+
+        # Versions of the software that produced the stats, recorded in the
+        # NIDM. Not passed when unknown: the converter then writes none.
+        ants_version = _ants_version()
+        if ants_version:
+            cmd.extend(["--ants-version", ants_version])
+        cmd.extend(["--app-version", app_version])
 
         label_protocol = LABEL_PROTOCOL_BY_METHOD.get(method)
         if label_protocol is None:
