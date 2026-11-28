@@ -1205,21 +1205,32 @@ class TestRun(unittest.TestCase):
         a.label_interpolation = "genericlabel"
         return a
 
-    def _run_skip_ants(self, table_effect, with_dseg=True):
+    def _run_skip_ants(self, table_effect, with_dseg=True, recorded_versions=None,
+                       session=None):
         existing = Path(self.temp_dir) / "existing_for_table"
-        anat = existing / "sub-01" / "anat"
+        subject_dir = existing / "sub-01" / (f"ses-{session}" if session else "")
+        anat = subject_dir / "anat"
         anat.mkdir(parents=True, exist_ok=True)
+        base = "sub-01" + (f"_ses-{session}" if session else "")
         if with_dseg:
-            (anat / "sub-01_space-orig_dseg.nii.gz").write_text("x")
+            (anat / f"{base}_space-orig_dseg.nii.gz").write_text("x")
+        if recorded_versions is not None:
+            (subject_dir / "processing_summary.json").write_text(
+                json.dumps({"version_info": recorded_versions, "success": 5}))
+        args = self._skip_ants_args(str(existing))
+        args.session_label = session
         with patch('src.run.ANTsSegmentation'), \
              patch('src.run.nidm_conversion', return_value=True) as mock_nidm, \
              patch('src.run.write_dseg_tsv', **table_effect) as mock_table, \
              patch('bids.BIDSLayout') as MockBIDSLayout:
             layout = MagicMock()
             layout.get_subjects.return_value = ['01']
+            layout.get_sessions.return_value = [session] if session else []
             layout.get.return_value = []
             MockBIDSLayout.return_value = layout
-            result = process_participant(self._skip_ants_args(str(existing)), self.logger)
+            run = process_session if session else process_participant
+            result = run(args, self.logger)
+        self.skip_ants_summary_path = subject_dir / "processing_summary.json"
         return result, mock_table, mock_nidm, anat
 
     def test_skip_ants_writes_the_label_table_for_the_existing_dseg(self):
@@ -1231,6 +1242,39 @@ class TestRun(unittest.TestCase):
         result, _, mock_nidm, _ = self._run_skip_ants({"side_effect": ValueError("17")})
         self.assertEqual(result, 1)
         mock_nidm.assert_not_called()
+
+    def test_skip_ants_table_refusal_keeps_recorded_versions_and_names_the_cause(self):
+        recorded = {"ants-nidm": {"version": "0.2.0"}, "ants": {"version": "0.5.0"}}
+        result, _, mock_nidm, _ = self._run_skip_ants(
+            {"side_effect": ValueError("ids 17 not accepted under the protocol")},
+            recorded_versions=recorded)
+        self.assertEqual(result, 1)
+        mock_nidm.assert_not_called()
+        summary = json.loads(self.skip_ants_summary_path.read_text())
+        self.assertEqual(summary["version_info"], recorded)
+        self.assertEqual(summary["failure"], 1)
+        self.assertIn("ids 17 not accepted under the protocol", summary["failure_reason"])
+        self.assertIn("label lookup table", summary["failure_reason"])
+
+    def test_session_skip_ants_writes_the_label_table_for_the_existing_dseg(self):
+        result, mock_table, _, anat = self._run_skip_ants({}, session="01")
+        self.assertEqual(result, 0)
+        mock_table.assert_called_once_with(
+            anat / "sub-01_ses-01_space-orig_dseg.nii.gz", "fusion")
+
+    def test_session_skip_ants_fails_when_the_table_cannot_be_written(self):
+        recorded = {"ants-nidm": {"version": "0.2.0"}}
+        result, _, mock_nidm, _ = self._run_skip_ants(
+            {"side_effect": ValueError("17")}, recorded_versions=recorded, session="01")
+        self.assertEqual(result, 1)
+        mock_nidm.assert_not_called()
+        summary = json.loads(self.skip_ants_summary_path.read_text())
+        self.assertEqual(summary["version_info"], recorded)
+        self.assertIn("17", summary["failure_reason"])
+
+    def test_session_skip_ants_without_a_dseg_writes_no_table(self):
+        result, mock_table, _, _ = self._run_skip_ants({}, with_dseg=False, session="01")
+        mock_table.assert_not_called()
 
     def test_skip_ants_without_a_dseg_writes_no_table(self):
         result, mock_table, _, _ = self._run_skip_ants({}, with_dseg=False)

@@ -462,7 +462,10 @@ failed rerun never leaves the old table beside the new image. With
 (by the `--method` you give), which is how a derivative made before this table
 existed gets one; a refusal there (wrong `--method`) leaves an existing table
 untouched. `--ants-input` must be writable under `--skip-ants`: `nidm.ttl`,
-`processing_summary.json` and the table are written there.
+`processing_summary.json` and the table are written there. The summary is
+rewritten whole (success counts, failure list), keeping only an existing
+`version_info`, also when the table write refuses; that refusal is recorded as
+the `failure_reason`.
 
 The table and `nidm.ttl` agree on structure *names*. They do not agree on
 numbers under `fusion`: the `ants:structure_id` values in `ants_cde.ttl` are

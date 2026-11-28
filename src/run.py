@@ -476,23 +476,27 @@ def write_label_table_for_existing_dseg(logger, derivatives_dir, bids_subject,
 
     ``--skip-ants`` re-converts existing derivatives with a known ``--method``,
     so a derivative made before the lookup table existed gets its table here,
-    from the same protocol rule as a fresh run. Returns False when the table
-    cannot be written (an id the method's table does not name); a missing dseg
+    from the same protocol rule as a fresh run. The table cannot be written
+    when the image holds an id the method's table does not name; a missing dseg
     is logged and left to the NIDM step, which needs it.
+
+    Returns None when nothing went wrong, or the message naming the cause when
+    the table was refused (the caller records it as the run's failure reason).
     """
     subject_dir = subject_output_dir(derivatives_dir, bids_subject, bids_session)
     base = f"sub-{bids_subject}" + (f"_ses-{bids_session}" if bids_session else "")
     seg_path = subject_dir / "anat" / f"{base}_space-orig_dseg.nii.gz"
     if not seg_path.exists():
         logger.warning(f"No segmentation at {seg_path}; no label lookup table written")
-        return True
+        return None
     try:
         table = write_dseg_tsv(seg_path, method)
     except Exception as e:
-        logger.error(f"Could not write the label lookup table for {seg_path.name}: {e}")
-        return False
+        message = f"Could not write the label lookup table for {seg_path.name}: {e}"
+        logger.error(message)
+        return message
     logger.info(f"Label lookup table written: {table}")
-    return True
+    return None
 
 def parse_arguments():
     """Parse command line arguments."""
@@ -887,6 +891,7 @@ def process_participant(args, logger):
                 return 1
 
     success = True
+    table_failure = None
     
     # Run ANTs segmentation (unless skipped)
     if args.skip_ants:
@@ -895,8 +900,9 @@ def process_participant(args, logger):
         if args.ants_input:
             derivatives_dir = Path(args.ants_input)
             logger.info(f"Using existing ANTs derivatives from: {derivatives_dir}")
-        if not write_label_table_for_existing_dseg(
-                logger, derivatives_dir, bids_subject, bids_session, args.method):
+        table_failure = write_label_table_for_existing_dseg(
+            logger, derivatives_dir, bids_subject, bids_session, args.method)
+        if table_failure:
             success = False
     else:
         # Run segmentation
@@ -938,7 +944,7 @@ def process_participant(args, logger):
         nidm_written=(not args.skip_nidm) and success,
         bids_dir=args.bids_dir,
         anat_choice=anat_choice,
-        failure_reason=_failure_reason(segmenter),
+        failure_reason=_failure_reason(segmenter) or table_failure,
         version_info=version_info,
     )
 
@@ -1007,6 +1013,7 @@ def process_session(args, logger):
                 return 1
 
     success = True
+    table_failure = None
     
     # Run ANTs segmentation (unless skipped)
     if args.skip_ants:
@@ -1015,8 +1022,9 @@ def process_session(args, logger):
         if args.ants_input:
             derivatives_dir = Path(args.ants_input)
             logger.info(f"Using existing ANTs derivatives from: {derivatives_dir}")
-        if not write_label_table_for_existing_dseg(
-                logger, derivatives_dir, bids_subject, bids_session, args.method):
+        table_failure = write_label_table_for_existing_dseg(
+            logger, derivatives_dir, bids_subject, bids_session, args.method)
+        if table_failure:
             success = False
     else:
         # Run segmentation
@@ -1058,7 +1066,7 @@ def process_session(args, logger):
         nidm_written=(not args.skip_nidm) and success,
         bids_dir=args.bids_dir,
         anat_choice=anat_choice,
-        failure_reason=_failure_reason(segmenter),
+        failure_reason=_failure_reason(segmenter) or table_failure,
         version_info=version_info,
     )
 
