@@ -273,7 +273,7 @@ if "install" in sys.argv:
 
 setup(
     name="ants-nidm",
-    version="0.2.3",
+    version="0.2.4",
     description="BIDS App for ANTs Segmentation with NIDM Output",
     author="ReproNim",
     author_email="repronim@gmail.com",
