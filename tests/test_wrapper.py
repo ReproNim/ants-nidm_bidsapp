@@ -504,8 +504,8 @@ class TestANTsSegmentation(unittest.TestCase):
         }
 
         # Test with default output directory
-        with patch('ants.image_write'):
-            result = self.segmenter.save_results(segmentation_results, "01")
+        with patch('ants.image_write'), patch('src.antspy.wrapper.write_dseg_tsv'):
+            result = self.segmenter.save_results(segmentation_results, "01", method="fusion")
             self.assertIn('brain_volume', result)
             self.assertIn('label_stats', result)
             self.assertIn('brain_vols', result)
@@ -515,8 +515,11 @@ class TestANTsSegmentation(unittest.TestCase):
         custom_output = self.temp_dir / "custom_output"
         custom_output.mkdir(parents=True, exist_ok=True)
         
-        with patch('ants.image_write'):
-            result = self.segmenter.save_results(segmentation_results, "01", output_dir=str(custom_output))
+        with patch('ants.image_write'), \
+             patch('src.antspy.wrapper.write_dseg_tsv',
+                   side_effect=lambda seg, method: Path(str(seg).replace('.nii.gz', '.tsv'))):
+            result = self.segmenter.save_results(segmentation_results, "01",
+                                                 output_dir=str(custom_output), method="fusion")
             self.assertTrue(all(str(custom_output) in str(path) for path in result.values() if isinstance(path, str)))
 
     def test_run_subject(self):
@@ -563,13 +566,129 @@ class TestANTsSegmentation(unittest.TestCase):
         seg = MagicMock()
         seg.numpy.return_value = np.ones((2, 2, 2))
         seg.spacing = (1.0, 1.0, 1.0)
-        with patch('ants.image_write'):
+        with patch('ants.image_write'), patch('src.antspy.wrapper.write_dseg_tsv'):
             result = self.segmenter.save_results(
                 {'segmentation': seg, 'probabilityimages': [], 'BrainExtractionMask': seg},
-                "01", "1", input_t1w=str(t1))
+                "01", "1", input_t1w=str(t1), method="fusion")
         sidecar = Path(result['segmentation'].replace('.nii.gz', '.json'))
         self.assertEqual(json.loads(sidecar.read_text())["Sources"],
                          ["bids:raw:sub-01/ses-1/anat/sub-01_ses-1_run-1_T1w.nii.gz"])
+
+    def test_save_results_records_spatial_reference_and_writes_label_table(self):
+        """The sidecar names the T1w as SpatialReference (the dseg is in its
+        space), and the lookup table is written for the run's method."""
+        import json
+        anat = self.bids_dir / "sub-01" / "ses-1" / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        t1 = anat / "sub-01_ses-1_run-1_T1w.nii.gz"
+        seg = MagicMock()
+        seg.numpy.return_value = np.ones((2, 2, 2))
+        seg.spacing = (1.0, 1.0, 1.0)
+        with patch('ants.image_write'), \
+             patch('src.antspy.wrapper.write_dseg_tsv') as mock_tsv:
+            mock_tsv.return_value = Path("table.tsv")
+            result = self.segmenter.save_results(
+                {'segmentation': seg, 'probabilityimages': [], 'BrainExtractionMask': seg},
+                "01", "1", input_t1w=str(t1), method="fusion")
+        sidecar = json.loads(Path(result['segmentation'].replace('.nii.gz', '.json')).read_text())
+        uri = "bids:raw:sub-01/ses-1/anat/sub-01_ses-1_run-1_T1w.nii.gz"
+        self.assertEqual(sidecar["SpatialReference"], uri)
+        self.assertEqual(sidecar["Sources"], [uri])
+        mock_tsv.assert_called_once_with(result['segmentation'], "fusion")
+
+    def test_run_subject_passes_method_to_save_results(self):
+        anat = self.bids_dir / "sub-01" / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        (anat / "sub-01_T1w.nii.gz").write_text("x")
+        with patch.object(self.segmenter, 'load_image', return_value=MagicMock()), \
+             patch.object(self.segmenter, 'segment_image', return_value={'segmentation': MagicMock()}), \
+             patch.object(self.segmenter, 'save_results', return_value={}) as mock_save:
+            self.segmenter.max_voxel_size = None
+            self.assertTrue(self.segmenter.run_subject("sub-01", method="quick"))
+        self.assertEqual(mock_save.call_args.kwargs["method"], "quick")
+
+    def _save(self, ids, method, ses="1", n_probseg=0):
+        """save_results with the real table writer and an ants.image_write that
+        writes a real NIfTI, so the table is built from the file on disk."""
+        import nibabel as nib
+
+        def fake_write(img, path):
+            nib.save(nib.Nifti1Image(np.asarray(img.numpy(), dtype=np.float32), np.eye(4)),
+                     str(path))
+
+        def image(data):
+            m = MagicMock()
+            m.numpy.return_value = data
+            m.spacing = (1.0, 1.0, 1.0)
+            return m
+
+        data = np.zeros((len(ids) + 3, 2, 2), dtype=np.float32)
+        for k, lab in enumerate(ids):
+            data[k + 1] = lab
+        anat = self.bids_dir / "sub-01" / (f"ses-{ses}" if ses else "") / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        t1 = anat / "sub-01_T1w.nii.gz"
+        probs = [image(np.zeros((2, 2, 2), dtype=np.float32)) for _ in range(n_probseg)]
+        with patch('src.antspy.wrapper.ants.image_write', side_effect=fake_write):
+            return self.segmenter.save_results(
+                {'segmentation': image(data), 'probabilityimages': probs,
+                 'segmentation_numbers': ids[:n_probseg],
+                 'BrainExtractionMask': image(np.ones((2, 2, 2), dtype=np.float32))},
+                "01", ses, input_t1w=str(t1), method=method)
+
+    def test_save_results_writes_table_and_probseg_sidecars(self):
+        import json
+        result = self._save([35, 47, 1002], "fusion", n_probseg=2)
+        table = Path(result['label_table'])
+        self.assertEqual(table.name, "sub-01_ses-1_space-orig_dseg.tsv")
+        self.assertEqual(table.parent, Path(result['segmentation']).parent)
+        self.assertIn("35\tBrain-Stem\n", table.read_text())
+        uri = "bids:raw:sub-01/ses-1/anat/sub-01_T1w.nii.gz"
+        self.assertEqual(len(result['probseg']), 2)
+        for prob in result['probseg']:
+            sidecar = json.loads(Path(prob.replace('.nii.gz', '.json')).read_text())
+            self.assertEqual(sidecar, {"Sources": [uri], "SpatialReference": uri})
+
+    def test_failed_rerun_leaves_no_table_from_the_earlier_run(self):
+        """A quick run's table must not survive next to a fusion image that
+        failed to get its own (17 is aseg's left hippocampus, no fusion id)."""
+        first = self._save([16, 17], "quick")
+        self.assertIn("17\tLeft-Hippocampus", Path(first['label_table']).read_text())
+        with self.assertRaises(ValueError):
+            self._save([35, 17], "fusion")
+        self.assertEqual(list(Path(first['segmentation']).parent.glob("*.tsv*")), [])
+
+    def test_save_results_requires_the_method(self):
+        with self.assertRaisesRegex(ValueError, "needs the segmentation method"):
+            self._save([35], None)
+        self.assertEqual(list(self.output_dir.rglob("*dseg*")), [])
+
+    def test_a_failure_after_the_dseg_is_written_leaves_no_old_table(self):
+        """The table is deleted when the new dseg replaces the old one, not only
+        when the writer runs: a later failure (here a posterior that cannot be
+        written) must not leave the earlier run's table beside the new image."""
+        import nibabel as nib
+        first = self._save([16, 17], "quick")
+        table = Path(first['label_table'])
+        self.assertTrue(table.exists())
+        calls = []
+
+        def write_then_fail(img, path):
+            calls.append(path)
+            if len(calls) > 1:
+                raise OSError("disk full")
+            nib.save(nib.Nifti1Image(np.asarray(img.numpy(), dtype=np.float32), np.eye(4)),
+                     str(path))
+
+        seg = MagicMock()
+        seg.numpy.return_value = np.full((3, 2, 2), 16, dtype=np.float32)
+        seg.spacing = (1.0, 1.0, 1.0)
+        with patch('src.antspy.wrapper.ants.image_write', side_effect=write_then_fail):
+            with self.assertRaises(OSError):
+                self.segmenter.save_results(
+                    {'segmentation': seg, 'probabilityimages': [seg], 'segmentation_numbers': [16],
+                     'BrainExtractionMask': seg}, "01", "1", method="quick")
+        self.assertFalse(table.exists())
 
     def test_run_subject_refuses_input_coarser_than_limit(self):
         """A 1.5x1.5x4 mm T1w (UCLA_Long acq-hires) is not segmented; the

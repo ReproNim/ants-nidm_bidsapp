@@ -20,6 +20,7 @@ import ants
 
 # Import local modules
 from src.antspy.wrapper import ANTsSegmentation
+from src.antspy.dseg_table import LABEL_PROTOCOL_BY_METHOD, write_dseg_tsv
 from src.antspy.inputs import (
     DEFAULT_MAX_VOXEL_SIZE,
     AnatChoice,
@@ -437,8 +438,15 @@ def save_processing_summary(logger, subject_dir, bids_subject, bids_session,
         return None
 
 
-def create_dataset_description(output_dir, app_version):
-    """Create a dataset_description.json file in the output directory."""
+def create_dataset_description(output_dir, app_version, bids_dir=None):
+    """Create a dataset_description.json file in the output directory.
+
+    The dseg sidecars point at the source T1w with BIDS URIs
+    (``bids:raw:<path>``), which BIDS only resolves through DatasetLinks, so
+    ``bids_dir`` (the input dataset) is recorded as the ``raw`` link, as a
+    path relative to the derivative root. Under BABS this file is not part of the
+    delivered per-subject zip.
+    """
     dataset_description = {
         "Name": "ANTs segmentation derivatives",
         "BIDSVersion": BIDS_VERSION,
@@ -453,8 +461,42 @@ def create_dataset_description(output_dir, app_version):
         "HowToAcknowledge": "Please cite the ANTs segmentation tool and the NIDM standard in your publications."
     }
     
+    if bids_dir is not None:
+        # Relative to the derivative root, so the file carries no local path.
+        raw = os.path.relpath(Path(bids_dir).resolve(), Path(output_dir).resolve())
+        dataset_description["DatasetLinks"] = {"raw": Path(raw).as_posix()}
+
     with open(os.path.join(output_dir, 'dataset_description.json'), 'w') as f:
         json.dump(dataset_description, f, indent=4)
+
+
+def write_label_table_for_existing_dseg(logger, derivatives_dir, bids_subject,
+                                        bids_session, method):
+    """Write the ``_dseg.tsv`` for a segmentation made by an earlier run.
+
+    ``--skip-ants`` re-converts existing derivatives with a known ``--method``,
+    so a derivative made before the lookup table existed gets its table here,
+    from the same protocol rule as a fresh run. The table cannot be written
+    when the image holds an id the method's table does not name; a missing dseg
+    is logged and left to the NIDM step, which needs it.
+
+    Returns None when nothing went wrong, or the message naming the cause when
+    the table was refused (the caller records it as the run's failure reason).
+    """
+    subject_dir = subject_output_dir(derivatives_dir, bids_subject, bids_session)
+    base = f"sub-{bids_subject}" + (f"_ses-{bids_session}" if bids_session else "")
+    seg_path = subject_dir / "anat" / f"{base}_space-orig_dseg.nii.gz"
+    if not seg_path.exists():
+        logger.warning(f"No segmentation at {seg_path}; no label lookup table written")
+        return None
+    try:
+        table = write_dseg_tsv(seg_path, method)
+    except Exception as e:
+        message = f"Could not write the label lookup table for {seg_path.name}: {e}"
+        logger.error(message)
+        return message
+    logger.info(f"Label lookup table written: {table}")
+    return None
 
 def parse_arguments():
     """Parse command line arguments."""
@@ -632,7 +674,7 @@ def initialize(args):
     # the surrounding dataset (BABS/DataLad) rather than by a per-subject job.
     # It is written for standalone runs; under BABS only sub-<id>/ is zipped, so
     # this file is not part of the delivered per-subject unit and cannot collide.
-    create_dataset_description(derivatives_dir, APP_VERSION)
+    create_dataset_description(derivatives_dir, APP_VERSION, bids_dir=args.bids_dir)
 
     # Initialize segmentation with appropriate parameters (only if not skipping ANTs)
     segmenter = None
@@ -650,20 +692,6 @@ def initialize(args):
         )
 
     return layout, segmenter, derivatives_dir, nidm_input_dir
-
-#: Which label protocol each --method's segmentation is numbered in.
-#:
-#: These are not interchangeable and the difference is invisible downstream.
-#: ``fusion`` votes over the OASIS-TRT-20 DKT31_CMA atlases, whose subcortical
-#: ids follow the Neuromorphometrics/BrainCOLOR protocol; ``quick`` warps a
-#: template map numbered in FreeSurfer aseg ids. Both occupy the same numeric
-#: range, so naming one with the other's table yields a valid NIDM file full of
-#: wrong structures -- see src/antspy/label_vocabulary.py.
-LABEL_PROTOCOL_BY_METHOD = {
-    "fusion": "neuromorphometrics",
-    "quick": "freesurfer",
-}
-
 
 def nidm_conversion(logger, derivatives_dir, bids_subject, nidm_input_file=None,
                     bids_session=None, verbose=False, input_file=None,
@@ -863,6 +891,7 @@ def process_participant(args, logger):
                 return 1
 
     success = True
+    table_failure = None
     
     # Run ANTs segmentation (unless skipped)
     if args.skip_ants:
@@ -871,6 +900,10 @@ def process_participant(args, logger):
         if args.ants_input:
             derivatives_dir = Path(args.ants_input)
             logger.info(f"Using existing ANTs derivatives from: {derivatives_dir}")
+        table_failure = write_label_table_for_existing_dseg(
+            logger, derivatives_dir, bids_subject, bids_session, args.method)
+        if table_failure:
+            success = False
     else:
         # Run segmentation
         if segmenter.run_subject(participant_label, None, method=args.method):
@@ -911,7 +944,7 @@ def process_participant(args, logger):
         nidm_written=(not args.skip_nidm) and success,
         bids_dir=args.bids_dir,
         anat_choice=anat_choice,
-        failure_reason=_failure_reason(segmenter),
+        failure_reason=_failure_reason(segmenter) or table_failure,
         version_info=version_info,
     )
 
@@ -980,6 +1013,7 @@ def process_session(args, logger):
                 return 1
 
     success = True
+    table_failure = None
     
     # Run ANTs segmentation (unless skipped)
     if args.skip_ants:
@@ -988,6 +1022,10 @@ def process_session(args, logger):
         if args.ants_input:
             derivatives_dir = Path(args.ants_input)
             logger.info(f"Using existing ANTs derivatives from: {derivatives_dir}")
+        table_failure = write_label_table_for_existing_dseg(
+            logger, derivatives_dir, bids_subject, bids_session, args.method)
+        if table_failure:
+            success = False
     else:
         # Run segmentation
         if segmenter.run_subject(participant_label, session_label, method=args.method):
@@ -1028,7 +1066,7 @@ def process_session(args, logger):
         nidm_written=(not args.skip_nidm) and success,
         bids_dir=args.bids_dir,
         anat_choice=anat_choice,
-        failure_reason=_failure_reason(segmenter),
+        failure_reason=_failure_reason(segmenter) or table_failure,
         version_info=version_info,
     )
 

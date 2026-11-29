@@ -18,6 +18,7 @@ from natsort import natsorted
 
 from src.registration import apply_warp, build_label_map, register_to_template, warp_atlases
 from src.registration.device import resolve_device
+from src.antspy.dseg_table import dseg_tsv_path, write_dseg_tsv
 from src.antspy.inputs import DEFAULT_MAX_VOXEL_SIZE, bids_relative, choose_anat_input
 
 #: Registration scratch for one subject is ~1-2 GB; below this much free
@@ -618,6 +619,8 @@ class ANTsSegmentation:
         label_filename = f"sub-{bids_subject}{session_part}_space-orig_dseg.nii.gz"
         label_path = anat_dir / label_filename
         ants.image_write(segmentation['segmentation'], str(label_path))
+        # A lookup table from an earlier run describes the previous image.
+        dseg_tsv_path(label_path).unlink(missing_ok=True)
         
         # Calculate volumes and prepare stats
         labeled_image = segmentation['segmentation']
@@ -699,6 +702,7 @@ class ANTsSegmentation:
                 f"{len(prob_images)} probability maps but {len(seg_numbers)} label "
                 "numbers; falling back to index-based probseg names"
             )
+        probseg_paths = []
         for idx, prob_img in enumerate(prob_images):
             if len(seg_numbers) == len(prob_images):
                 label_id = int(seg_numbers[idx])
@@ -707,6 +711,7 @@ class ANTsSegmentation:
             prob_filename = f"sub-{bids_subject}{session_part}_space-orig_label-{label_id}_probseg.nii.gz"
             prob_path = anat_dir / prob_filename
             ants.image_write(prob_img, str(prob_path))
+            probseg_paths.append(prob_path)
         
         self.logger.info(f"Saved segmentation results for subject {bids_subject}")
         volume_info = {
@@ -715,12 +720,14 @@ class ANTsSegmentation:
             'label_stats': str(labelstats_file),
             'brain_vols': str(brainvols_file),
             'segmentation': str(label_path),
+            'probseg': [str(p) for p in probseg_paths],
             'label_volumes': {int(lbl): float(vol) for lbl, vol in zip(label_values, label_volumes_mm3)},
         }
 
         return volume_info
 
-    def save_results(self, segmentation, bids_subject, bids_session=None, output_dir=None, input_t1w=None):
+    def save_results(self, segmentation, bids_subject, bids_session=None, output_dir=None, input_t1w=None, *,
+                     method):
         """Save segmentation results in BIDS-compatible format and generate files for NIDM conversion.
         
         Parameters
@@ -735,7 +742,14 @@ class ANTsSegmentation:
             Output directory (defaults to self.output_path)
         input_t1w : str or Path, optional
             Path to input T1w file used for segmentation
+        method : str
+            Segmentation method ('fusion' or 'quick'). Required: it decides
+            which label protocol the ``_dseg.tsv`` lookup table is named with,
+            and a segmentation is never saved without that table.
         """
+        if method is None:
+            raise ValueError("save_results needs the segmentation method to name "
+                             "the label lookup table")
         if output_dir:
             original_output = self.output_dir
             self.output_dir = Path(output_dir)
@@ -748,9 +762,22 @@ class ANTsSegmentation:
             # dseg sidecar as a BIDS Sources entry
             if input_t1w:
                 volumes['input_t1w'] = str(input_t1w)
-                sidecar = Path(volumes['segmentation'].replace('.nii.gz', '.json'))
                 rel = bids_relative(input_t1w, self.bids_dir)
-                sidecar.write_text(json.dumps({"Sources": [f"bids:raw:{rel}"]}, indent=2) + "\n")
+                # The segmentation and the posteriors are in the T1w's own space
+                # (space-orig), so the same BIDS URI is also their
+                # SpatialReference, which BIDS requires for a non-standard space.
+                sidecar_content = json.dumps(
+                    {"Sources": [f"bids:raw:{rel}"],
+                     "SpatialReference": f"bids:raw:{rel}"}, indent=2) + "\n"
+                sidecars = [Path(volumes['segmentation'].replace('.nii.gz', '.json'))]
+                sidecars += [Path(p.replace('.nii.gz', '.json')) for p in volumes['probseg']]
+                for sidecar in sidecars:
+                    sidecar.write_text(sidecar_content)
+
+            # Label lookup table: the integers mean different structures under
+            # the two methods, so the image is not readable without it.
+            table = write_dseg_tsv(volumes['segmentation'], method)
+            volumes['label_table'] = str(table)
             
             # Add template and atlas information
             volumes['templates'] = {
@@ -838,7 +865,8 @@ class ANTsSegmentation:
                 return False
             
             # Save results and get volumes, passing the input T1w file path
-            volumes = self.save_results(segmentation, bids_subject, bids_session, input_t1w=str(input_file))
+            volumes = self.save_results(segmentation, bids_subject, bids_session,
+                                      input_t1w=str(input_file), method=method)
             
             # Log volume information
             if volumes:

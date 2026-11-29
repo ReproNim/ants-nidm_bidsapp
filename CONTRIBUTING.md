@@ -92,11 +92,13 @@ integer range, so nothing fails when they are mixed up.
 | hippocampi | 47 / 48 | 53 / 17 |
 | cortical ids | DKT 1002-1035 / 2002-2035 | identical |
 
-The segmentations are not renumbered. `run.LABEL_PROTOCOL_BY_METHOD` tells the
+The segmentations are not renumbered. `LABEL_PROTOCOL_BY_METHOD` (defined in
+`src/antspy/dseg_table.py`, re-exported by `run`) tells the
 NIDM converter which table to name structures from (`--label-protocol`). A new
 `--method` needs an entry there, and a test fails without one. With
 `--skip-ants`, `--method` is required because existing derivatives do not
-record which method made them.
+record which method made them. The same table writes `_dseg.tsv` next to each
+`dseg`, from the converter's own naming functions.
 
 `label_vocabulary.py` holds the 37-entry bijection between the two tables.
 `scripts/diag_label_vocabulary_correspondence.py` re-derives it from the

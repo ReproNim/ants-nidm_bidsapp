@@ -1182,6 +1182,122 @@ class TestRun(unittest.TestCase):
             _, kwargs = mock_nidm.call_args
             self.assertEqual(str(kwargs.get("derivatives_dir")), existing_derivatives)
 
+    def _skip_ants_args(self, ants_input):
+        class Args:
+            pass
+        a = Args()
+        a.bids_dir = self.bids_dir
+        a.output_dir = self.output_dir
+        a.participant_label = "01"
+        a.session_label = None
+        a.modality = "T1w"
+        a.max_voxel_size = 2.0
+        a.method = "fusion"
+        a.skip_nidm = False
+        a.skip_ants = True
+        a.ants_input = ants_input
+        a.num_threads = 1
+        a.verbose = True
+        a.skip_bids_validation = True
+        a.nidm_input_dir = None
+        a.device = "cuda"
+        a.fireants_batch_size = 5
+        a.label_interpolation = "genericlabel"
+        return a
+
+    def _run_skip_ants(self, table_effect, with_dseg=True, recorded_versions=None,
+                       session=None):
+        existing = Path(self.temp_dir) / "existing_for_table"
+        subject_dir = existing / "sub-01" / (f"ses-{session}" if session else "")
+        anat = subject_dir / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        base = "sub-01" + (f"_ses-{session}" if session else "")
+        if with_dseg:
+            (anat / f"{base}_space-orig_dseg.nii.gz").write_text("x")
+        if recorded_versions is not None:
+            (subject_dir / "processing_summary.json").write_text(
+                json.dumps({"version_info": recorded_versions, "success": 5}))
+        args = self._skip_ants_args(str(existing))
+        args.session_label = session
+        with patch('src.run.ANTsSegmentation'), \
+             patch('src.run.nidm_conversion', return_value=True) as mock_nidm, \
+             patch('src.run.write_dseg_tsv', **table_effect) as mock_table, \
+             patch('bids.BIDSLayout') as MockBIDSLayout:
+            layout = MagicMock()
+            layout.get_subjects.return_value = ['01']
+            layout.get_sessions.return_value = [session] if session else []
+            layout.get.return_value = []
+            MockBIDSLayout.return_value = layout
+            run = process_session if session else process_participant
+            result = run(args, self.logger)
+        self.skip_ants_summary_path = subject_dir / "processing_summary.json"
+        return result, mock_table, mock_nidm, anat
+
+    def test_skip_ants_writes_the_label_table_for_the_existing_dseg(self):
+        result, mock_table, _, anat = self._run_skip_ants({})
+        self.assertEqual(result, 0)
+        mock_table.assert_called_once_with(anat / "sub-01_space-orig_dseg.nii.gz", "fusion")
+
+    def test_skip_ants_fails_when_the_table_cannot_be_written(self):
+        result, _, mock_nidm, _ = self._run_skip_ants({"side_effect": ValueError("17")})
+        self.assertEqual(result, 1)
+        mock_nidm.assert_not_called()
+
+    def test_skip_ants_table_refusal_keeps_recorded_versions_and_names_the_cause(self):
+        recorded = {"ants-nidm": {"version": "0.2.0"}, "ants": {"version": "0.5.0"}}
+        result, _, mock_nidm, _ = self._run_skip_ants(
+            {"side_effect": ValueError("ids 17 not accepted under the protocol")},
+            recorded_versions=recorded)
+        self.assertEqual(result, 1)
+        mock_nidm.assert_not_called()
+        summary = json.loads(self.skip_ants_summary_path.read_text())
+        self.assertEqual(summary["version_info"], recorded)
+        self.assertEqual(summary["failure"], 1)
+        self.assertIn("ids 17 not accepted under the protocol", summary["failure_reason"])
+        self.assertIn("label lookup table", summary["failure_reason"])
+
+    def test_session_skip_ants_writes_the_label_table_for_the_existing_dseg(self):
+        result, mock_table, _, anat = self._run_skip_ants({}, session="01")
+        self.assertEqual(result, 0)
+        mock_table.assert_called_once_with(
+            anat / "sub-01_ses-01_space-orig_dseg.nii.gz", "fusion")
+
+    def test_session_skip_ants_fails_when_the_table_cannot_be_written(self):
+        recorded = {"ants-nidm": {"version": "0.2.0"}}
+        result, _, mock_nidm, _ = self._run_skip_ants(
+            {"side_effect": ValueError("17")}, recorded_versions=recorded, session="01")
+        self.assertEqual(result, 1)
+        mock_nidm.assert_not_called()
+        summary = json.loads(self.skip_ants_summary_path.read_text())
+        self.assertEqual(summary["version_info"], recorded)
+        self.assertIn("17", summary["failure_reason"])
+
+    def test_session_skip_ants_without_a_dseg_writes_no_table(self):
+        result, mock_table, _, _ = self._run_skip_ants({}, with_dseg=False, session="01")
+        mock_table.assert_not_called()
+
+    def test_skip_ants_without_a_dseg_writes_no_table(self):
+        result, mock_table, _, _ = self._run_skip_ants({}, with_dseg=False)
+        mock_table.assert_not_called()
+
+    def test_dataset_description_links_the_raw_dataset_for_bids_uris(self):
+        test_dir = os.path.join(self.temp_dir, "test_links")
+        os.makedirs(test_dir)
+        create_dataset_description(test_dir, "1.0.0", bids_dir=self.bids_dir)
+        with open(os.path.join(test_dir, "dataset_description.json")) as f:
+            desc = json.load(f)
+        expected = os.path.relpath(Path(self.bids_dir).resolve(), Path(test_dir).resolve())
+        self.assertEqual(desc["DatasetLinks"], {"raw": Path(expected).as_posix()})
+        self.assertFalse(desc["DatasetLinks"]["raw"].startswith(("/", "file:")))
+
+    def test_dataset_description_link_for_a_bids_dir_beside_the_output(self):
+        root = Path(self.temp_dir) / "study"
+        (root / "bids").mkdir(parents=True)
+        (root / "out").mkdir()
+        create_dataset_description(root / "out", "1.0.0", bids_dir=root / "bids")
+        desc = json.loads((root / "out" / "dataset_description.json").read_text())
+        self.assertEqual(desc["DatasetLinks"], {"raw": "../bids"})
+
     def test_process_participant_skip_nidm_leaves_segmentation_result_alone(self):
         """--skip-nidm must not call nidm_conversion, and a successful
         segmentation with NIDM skipped is still reported as success -- the
