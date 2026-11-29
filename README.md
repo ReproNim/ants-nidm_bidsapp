@@ -549,6 +549,10 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 [CONTRIBUTING.md](CONTRIBUTING.md) covers the code layout, the
 ANTsPy/FireANTs boundary and how to test a change.
 
+## Part of SIMPLE2
+
+This app is one of three NIDM BIDS Apps run over the SIMPLE2 study datasets, together with [freesurfer-nidm_bidsapp](https://github.com/ReproNim/freesurfer-nidm_bidsapp) and [mriqc-nidm_bidsapp](https://github.com/ReproNim/mriqc-nidm_bidsapp). Each app reads a subject's existing NIDM record and adds its own results to it. Those input records are built by [simple2_bids2nidm](https://github.com/sensein/simple2_bids2nidm), and the input records and the PyNIDM in the app's image must share a PyNIDM major version. To run the app over many subjects on a SLURM cluster, use [simple2_bidsapp_babs](https://github.com/ReproNim/simple2_bidsapp_babs), which holds the BABS wrappers for all three apps.
+
 ## License
 
 This project is licensed under the MIT License - see the LICENSE file for details.
