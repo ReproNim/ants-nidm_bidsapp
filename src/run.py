@@ -26,6 +26,8 @@ from src.antspy.inputs import (
     AnatChoice,
     bids_relative,
     choose_anat_input,
+    missing_download_message,
+    missing_downloads,
     recorded_anat_input,
 )
 
@@ -367,6 +369,8 @@ def resolve_anat_choice(args, segmenter, derivatives_dir, bids_subject, bids_ses
     existing segmentation recorded in its dseg sidecar, since the current rule
     or --max-voxel-size may pick a different image than the one segmented.
     Only when neither is available is the image chosen afresh.
+    Under --skip-ants that fresh choice raises FileNotFoundError when the best
+    of several images is not downloaded, since it would be a guess.
     """
     choice = getattr(segmenter, 'last_choice', None)
     if isinstance(choice, AnatChoice):
@@ -381,6 +385,13 @@ def resolve_anat_choice(args, segmenter, derivatives_dir, bids_subject, bids_ses
             "The existing segmentation does not record its input (no Sources in "
             "its dseg sidecar); choosing it again, which may name a different "
             "image than the one segmented")
+        choice = choose_anat_input(args.bids_dir, bids_subject, bids_session,
+                                   suffix=args.modality, max_voxel_size=args.max_voxel_size)
+        missing = missing_downloads(choice)
+        # A single image leaves no doubt, and a NIDM-only rerun needs no data.
+        if missing and (choice.not_used or choice.too_coarse):
+            raise FileNotFoundError(missing_download_message(missing, args.bids_dir))
+        return choice
     return choose_anat_input(args.bids_dir, bids_subject, bids_session,
                              suffix=args.modality, max_voxel_size=args.max_voxel_size)
 

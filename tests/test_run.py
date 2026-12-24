@@ -1134,6 +1134,34 @@ class TestRun(unittest.TestCase):
             mock_instance.run_subject.assert_not_called()
             mock_nidm.assert_not_called()
 
+    def _resolve_without_sources(self, missing, present):
+        """resolve_anat_choice under --skip-ants, with no recorded input."""
+        from src.run import resolve_anat_choice
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        anat = root / "bids" / "sub-01" / "anat"
+        anat.mkdir(parents=True)
+        for name in missing:
+            (anat / name).symlink_to(anat / "no-such-object")
+        for name in present:
+            (anat / name).write_text("x")
+        args = MagicMock(skip_ants=True, bids_dir=str(root / "bids"), modality="T1w",
+                         max_voxel_size=None)
+        segmenter = MagicMock(last_choice=None)
+        return resolve_anat_choice(args, segmenter, root / "out", "01", None, MagicMock())
+
+    def test_skip_ants_does_not_guess_past_a_missing_download(self):
+        with self.assertRaises(FileNotFoundError) as caught:
+            self._resolve_without_sources(["sub-01_run-1_T1w.nii.gz"],
+                                          ["sub-01_run-2_T1w.nii.gz"])
+        self.assertIn("datalad get sub-01/anat/sub-01_run-1_T1w.nii.gz`", str(caught.exception))
+        self.assertNotIn("run-2", str(caught.exception))
+
+    def test_skip_ants_keeps_a_single_image_that_is_not_downloaded(self):
+        choice = self._resolve_without_sources(["sub-01_T1w.nii.gz"], [])
+        self.assertEqual(choice.chosen.name, "sub-01_T1w.nii.gz")
+
     def test_process_participant_skip_ants_uses_existing_derivatives(self):
         """--skip-ants must not call run_subject, and with --ants-input set
         must redirect derivatives_dir there rather than the fresh output_dir

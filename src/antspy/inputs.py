@@ -30,6 +30,7 @@ alternative are logged.
 import re
 import shlex
 from collections import namedtuple
+from itertools import takewhile
 from pathlib import Path
 
 DEFAULT_MAX_VOXEL_SIZE = 2.0  # mm, any dimension
@@ -38,9 +39,10 @@ DEFAULT_MAX_VOXEL_SIZE = 2.0  # mm, any dimension
 _ANNEX_POINTER_START = b"/annex/objects/"
 _ANNEX_POINTER_MAX_BYTES = 32 * 1024
 
-# chosen: Path or None; not_used: fine-enough Paths ranked below the choice;
-# too_coarse: (Path, voxel size tuple) pairs over the limit; unreadable: damaged
-# Paths; not_downloaded: every Path that is not downloaded, best first.
+# chosen: Path or None; not_used: Paths ranked below the choice that are not too
+# coarse (they may be damaged or not downloaded); too_coarse: (Path, voxel size
+# tuple) pairs over the limit; unreadable: damaged Paths; not_downloaded: every
+# Path that is not downloaded, best first.
 AnatChoice = namedtuple(
     "AnatChoice", ["chosen", "not_used", "too_coarse", "unreadable", "not_downloaded"],
     defaults=((), ()))
@@ -164,6 +166,16 @@ def bids_relative(path, bids_dir):
         return Path(path).relative_to(Path(bids_dir)).as_posix()
     except ValueError:
         return Path(path).name
+
+
+def missing_downloads(choice):
+    """The images to fetch before ``choice`` can be used; [] if it is downloaded.
+
+    Every not-downloaded image ranked above the first downloaded one, so one
+    `datalad get` is enough.
+    """
+    ranked = [choice.chosen, *choice.not_used]
+    return list(takewhile(lambda p: p in choice.not_downloaded, ranked))
 
 
 def missing_download_message(paths, bids_dir):

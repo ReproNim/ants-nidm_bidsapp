@@ -8,7 +8,6 @@ import tempfile
 import logging
 import importlib
 from contextlib import contextmanager
-from itertools import takewhile
 import ants
 import nibabel as nib
 import numpy as np
@@ -21,7 +20,8 @@ from src.registration import apply_warp, build_label_map, register_to_template, 
 from src.registration.device import resolve_device
 from src.antspy.dseg_table import dseg_tsv_path, write_dseg_tsv
 from src.antspy.inputs import (
-    DEFAULT_MAX_VOXEL_SIZE, bids_relative, choose_anat_input, missing_download_message)
+    DEFAULT_MAX_VOXEL_SIZE, bids_relative, choose_anat_input, missing_download_message,
+    missing_downloads)
 
 #: Registration scratch for one subject is ~1-2 GB; below this much free
 #: space under $TMPDIR the app uses output_dir/tmp instead.
@@ -852,11 +852,8 @@ class ANTsSegmentation:
                 self.last_failure_reason = f"no {self.modality} image found"
                 self.logger.error(f"No {self.modality} image found for subject {subject_id}")
                 return False
-            if input_file in choice.not_downloaded:
-                # Name every better-ranked image that has to be fetched, so one
-                # `datalad get` is enough.
-                missing = list(takewhile(lambda p: p in choice.not_downloaded,
-                                         [input_file, *choice.not_used]))
+            missing = missing_downloads(choice)
+            if missing:
                 self.last_failure_reason = missing_download_message(missing, self.bids_dir)
                 self.logger.error(f"Not segmenting {subject_id}: {self.last_failure_reason}")
                 return False
