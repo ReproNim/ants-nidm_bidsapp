@@ -634,3 +634,63 @@ def test_rewriting_keeps_the_file_permissions(tmp_path):
     path.chmod(0o664)
     write_choices(path, {KEY: [_row(RUN2)]})
     assert path.stat().st_mode & 0o777 == 0o664
+
+
+def test_typo_while_the_default_moves_onto_the_choice():
+    table = _old(marked=2)
+    table[KEY][0]["reviewed"] = "yse"
+    table = _merge_twice(_now(default=2), table)
+    assert _cells(table[KEY], "default", "use", "reviewed") == [
+        ("yes", "no", "yse"), ("no", "yes", "no")]
+
+    table[KEY][0]["reviewed"] = "no"  # the user fixes the typo
+    assert decide(table[KEY], _now(default=2)).kind == "user"
+    table = _merge_twice(_now(), table)
+    assert _cells(table[KEY], "use") == [("no",), ("yes",)]
+    assert decide(table[KEY], _now()).kind == "user"
+
+
+MARKED = ("To confirm the marked image, set reviewed to yes. To use another "
+          "image, move the yes in the use column to it and set reviewed to yes.")
+UNMARKED = ("To use an image, write yes in its use column and set reviewed to "
+            "yes. To leave the session out, only set reviewed to yes.")
+
+
+def _changed(old, text):
+    """The rows and review after a new image, with the advice checked."""
+    review = _now(runs=(1, 2, 3))
+    table, messages = merge_choices([review], old)
+    assert len(messages) == 1 and messages[0].endswith(text)
+    assert decide(table[KEY], review).kind in ("changed", "open")
+    return table[KEY], review
+
+
+@pytest.mark.parametrize("move_to", [None, 3])
+def test_following_the_advice_for_a_marked_image(move_to):
+    rows, review = _changed(_old(marked=2), MARKED)
+    if move_to:
+        rows[1]["use"], rows[move_to - 1]["use"] = "no", "yes"
+    for row in rows:
+        row["reviewed"] = "yes"
+    decision = decide(rows, review)
+    assert (decision.kind, decision.path) == ("user", _name(move_to or 2))
+
+
+@pytest.mark.parametrize("use", [None, 3])
+def test_following_the_advice_when_no_image_is_marked(use):
+    rows, review = _changed(_old(marked=None, reviewed="yes"), UNMARKED)
+    if use:
+        rows[use - 1]["use"] = "yes"
+    for row in rows:
+        row["reviewed"] = "yes"
+    decision = decide(rows, review)
+    assert (decision.kind, decision.path) == (
+        ("user", _name(use)) if use else ("left_out", None))
+
+
+def test_second_change_before_the_first_was_confirmed():
+    table, _ = merge_choices(
+        [_now(runs=(1, 3))], _old(marked=2, reviewed="yes", runs=(1, 2, 3)))
+    _, messages = merge_choices([_now(runs=(1, 3, 4))], table)
+    assert "An earlier change was not confirmed yet." in messages[0]
+    assert "No image was chosen" not in messages[0]

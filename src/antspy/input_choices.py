@@ -258,13 +258,17 @@ def _changed_message(review, old_rows, new_rows, reason):
         earlier = f"The earlier choice was {', '.join(marked)}."
     elif any(row["reviewed"] == "yes" for row in old_rows):
         earlier = "The earlier choice was to leave the session out."
+    elif any(row["reviewed"] == "changed" for row in old_rows):
+        earlier = "An earlier change was not confirmed yet."
     else:
         earlier = "No image was chosen before."
     if any(row["use"] == "yes" for row in new_rows):
-        todo = "To confirm the marked image, set reviewed to yes."
+        todo = ("To confirm the marked image, set reviewed to yes. To use another "
+                "image, move the yes in the use column to it and set reviewed "
+                "to yes.")
     else:
-        todo = ("No image is marked now. Mark one with yes in the use column, "
-                "or set reviewed to yes to leave the session out.")
+        todo = ("To use an image, write yes in its use column and set reviewed "
+                "to yes. To leave the session out, only set reviewed to yes.")
     return (f"{_session_name(review.subject, review.session)}: {reason} "
             f"{earlier} {todo}")
 
@@ -312,7 +316,10 @@ def _merge_session(rows, review):
         now = fresh.get(_clean_name(row["filename"]))
         # Invalid rows stay as typed, so a hand-added row is left alone there.
         if now and (_written_by_check(row) or before != "invalid"):
-            row.update({c: now[c] for c in ("voxel_size_mm", "flag", "default")})
+            row.update(voxel_size_mm=now["voxel_size_mm"], flag=now["flag"])
+            # A new default could hide which mark the user moved.
+            if before != "invalid":
+                row["default"] = now["default"]
         if reason:
             row["reviewed"] = "changed"
         elif before in ("user", "left_out"):
