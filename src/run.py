@@ -21,6 +21,7 @@ import ants
 # Import local modules
 from src.antspy.wrapper import ANTsSegmentation
 from src.antspy.dseg_table import LABEL_PROTOCOL_BY_METHOD, write_dseg_tsv
+from src.antspy.input_check import run_input_check
 from src.antspy.inputs import (
     DEFAULT_MAX_VOXEL_SIZE,
     AnatChoice,
@@ -571,6 +572,19 @@ def parse_arguments():
                              'fail the subject if none is fine enough '
                              f'[default: {DEFAULT_MAX_VOXEL_SIZE}]')
 
+    parser.add_argument('--check-inputs', action='store_true',
+                        help='Only look for sessions where the choice of input image is '
+                             'unclear, then stop. Writes input_choices.tsv, index.html and '
+                             'summary.txt to <output_dir>/input_check/. Needs no GPU. Exit '
+                             'status: 0 nothing to decide, 3 some sessions need a '
+                             'decision, 1 error')
+    parser.add_argument('--accept-default-inputs', action='store_true',
+                        help='With --check-inputs: accept the default image for every '
+                             'session you have not decided on that has one. The table '
+                             'records this as bulk')
+    parser.add_argument('--no-pictures', action='store_true',
+                        help='With --check-inputs: do not draw the pictures for index.html')
+
     parser.add_argument('-v', '--verbose', help='Verbose output',
                         action='store_true')
     parser.add_argument('--version', action='version',
@@ -585,6 +599,15 @@ def parse_arguments():
     for name in ("bids_dir", "output_dir"):
         if not getattr(args, name).strip():
             parser.error(f"{name} must not be empty")
+    for name in ("accept_default_inputs", "no_pictures"):
+        if getattr(args, name) and not args.check_inputs:
+            parser.error(f"--{name.replace('_', '-')} needs --check-inputs")
+    if args.check_inputs:
+        if args.skip_ants:
+            parser.error("--check-inputs cannot be used with --skip-ants")
+        if args.session_label is not None:
+            parser.error("--check-inputs cannot be used with --session-label: it "
+                         "checks every session")
     if args.skip_ants and not args.ants_input:
         parser.error("--skip-ants requires --ants-input to specify existing ANTs derivatives")
     if args.method is None:
@@ -1103,6 +1126,10 @@ def main():
     os.makedirs(args.output_dir, exist_ok=True)
     
     try:
+        if args.check_inputs:
+            # Returns before initialize(), which reads the dataset with pybids and
+            # creates the segmenter, and that needs a GPU.
+            return run_input_check(args, logger)
         if args.analysis_level == 'participant':
             return process_participant(args, logger)
         elif args.analysis_level == 'session':
