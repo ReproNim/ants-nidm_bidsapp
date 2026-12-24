@@ -7,7 +7,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.antspy.inputs import choose_anat_input, rank_anat_inputs, select_anat_input  # noqa: E402
+from src.antspy.inputs import (  # noqa: E402
+    choose_anat_input, is_downloaded, missing_download_message, rank_anat_inputs,
+    read_geometry, select_anat_input, voxel_size)
 
 
 def _touch(anat, *names):
@@ -175,3 +177,91 @@ def test_bids_relative_without_a_bids_dir_gives_the_name():
     from src.antspy.inputs import bids_relative
 
     assert bids_relative("/data/sub-01/anat/sub-01_T1w.nii.gz", None) == "sub-01_T1w.nii.gz"
+
+
+def _missing(path):
+    """A link whose target does not exist, as DataLad leaves before `get`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(path.parent / "no-such-object")
+
+
+def test_missing_download_keeps_its_rank(tmp_path):
+    anat = tmp_path / "sub-01" / "anat"
+    anat.mkdir(parents=True)
+    _missing(anat / "sub-01_run-1_T1w.nii.gz")
+    _nifti(anat / "sub-01_run-2_T1w.nii.gz", (1.0, 1.0, 1.0))
+    choice = choose_anat_input(tmp_path, "01", max_voxel_size=2.0)
+    assert choice.chosen.name == "sub-01_run-1_T1w.nii.gz"
+    assert [p.name for p in choice.not_downloaded] == ["sub-01_run-1_T1w.nii.gz"]
+    assert choice.unreadable == ()
+
+
+def test_missing_download_below_the_choice_does_not_matter(tmp_path):
+    anat = tmp_path / "sub-01" / "anat"
+    _nifti(anat / "sub-01_run-1_T1w.nii.gz", (1.0, 1.0, 1.0))
+    _missing(anat / "sub-01_run-2_T1w.nii.gz")
+    choice = choose_anat_input(tmp_path, "01", max_voxel_size=2.0)
+    assert choice.chosen.name == "sub-01_run-1_T1w.nii.gz"
+    assert [p.name for p in choice.not_downloaded] == ["sub-01_run-2_T1w.nii.gz"]
+
+
+def test_damaged_image_ranks_after_a_missing_download(tmp_path):
+    anat = tmp_path / "sub-01" / "anat"
+    _touch(anat, "sub-01_run-1_T1w.nii.gz")
+    _missing(anat / "sub-01_run-2_T1w.nii.gz")
+    choice = choose_anat_input(tmp_path, "01", max_voxel_size=2.0)
+    assert choice.chosen.name == "sub-01_run-2_T1w.nii.gz"
+    assert [p.name for p in choice.unreadable] == ["sub-01_run-1_T1w.nii.gz"]
+
+
+def test_annex_pointer_file_counts_as_not_downloaded(tmp_path):
+    pointer = tmp_path / "sub-01_T1w.nii.gz"
+    pointer.write_bytes(b"/annex/objects/MD5E-s1--abc.nii.gz\n")
+    assert not is_downloaded(pointer)
+
+
+def test_what_counts_as_downloaded(tmp_path):
+    damaged = tmp_path / "damaged.nii.gz"
+    damaged.write_bytes(b"")
+    large = tmp_path / "large.nii"
+    large.write_bytes(b"/annex/objects/" + b"0" * 32 * 1024)
+    (tmp_path / "link.nii.gz").symlink_to(damaged)
+    assert is_downloaded(damaged)
+    assert is_downloaded(large)
+    assert is_downloaded(tmp_path / "link.nii.gz")
+    assert not is_downloaded(tmp_path / "absent.nii.gz")
+
+
+def test_unreadable_file_counts_as_downloaded(tmp_path, monkeypatch):
+    # So that it is handled as damaged; chmod does not stop root from reading.
+    path = tmp_path / "locked.nii.gz"
+    path.write_bytes(b"x")
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("no access")
+
+    monkeypatch.setattr("builtins.open", refuse)
+    assert is_downloaded(path)
+
+
+def test_missing_download_message_names_command_and_mount(tmp_path):
+    msg = missing_download_message([tmp_path / "sub-01/anat/sub-01_run-1_T1w.nii.gz"], tmp_path)
+    assert "datalad get sub-01/anat/sub-01_run-1_T1w.nii.gz" in msg
+    assert "mounted" in msg
+    assert str(tmp_path) not in msg
+
+
+def test_missing_download_message_quotes_paths_for_the_shell(tmp_path):
+    msg = missing_download_message(
+        [tmp_path / "sub-01/anat/a b.nii.gz", tmp_path / "sub-01/anat/c.nii.gz"], tmp_path)
+    assert "datalad get 'sub-01/anat/a b.nii.gz' sub-01/anat/c.nii.gz" in msg
+
+
+def test_geometry_is_voxel_size_and_extent_of_the_first_three_axes(tmp_path):
+    import nibabel as nib
+    import numpy as np
+    path = tmp_path / "a.nii.gz"
+    img = nib.Nifti1Image(np.zeros((4, 5, 6, 2), dtype=np.uint8), np.diag([1.0, 1.5, 4.0, 1]))
+    nib.save(img, str(path))
+    assert read_geometry(path) == ((1.0, 1.5, 4.0), (4.0, 7.5, 24.0))
+    assert voxel_size(path) == (1.0, 1.5, 4.0)

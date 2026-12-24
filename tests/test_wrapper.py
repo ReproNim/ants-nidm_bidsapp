@@ -729,6 +729,21 @@ class TestANTsSegmentation(unittest.TestCase):
         self.assertEqual(self.segmenter.last_failure_reason,
                          "could not load sub-01_T1w.nii.gz")
 
+    def test_run_subject_fails_when_better_image_is_not_downloaded(self):
+        """A better-ranked image that is not downloaded is not replaced by the
+        next one."""
+        anat = self.bids_dir / "sub-01" / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        (anat / "sub-01_run-1_T1w.nii.gz").symlink_to(anat / "no-such-object")
+        (anat / "sub-01_run-2_T1w.nii.gz").write_text("x")
+        with patch.object(self.segmenter, 'load_image') as mock_load:
+            self.segmenter.max_voxel_size = None
+            self.assertFalse(self.segmenter.run_subject("sub-01"))
+            mock_load.assert_not_called()
+        self.assertIn("datalad get sub-01/anat/sub-01_run-1_T1w.nii.gz",
+                      self.segmenter.last_failure_reason)
+        self.assertNotIn("run-2", self.segmenter.last_failure_reason)
+
     def test_run_subject_session_with_run_entity(self):
         """ABIDE II longitudinal names (sub-X_ses-N_run-1_T1w) must be found,
         and the standard acquisition chosen over acq-hires."""

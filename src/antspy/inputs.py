@@ -14,23 +14,36 @@ segmented per subject/session, chosen by:
 Images coarser than ``max_voxel_size`` in any dimension are skipped and the
 next one in that order is used; if none is fine enough, nothing is chosen and
 the subject fails. ABIDE II UCLA_Long's ``acq-hires`` T1w, for example, is
-1.5 x 1.5 x 4 mm, too coarse for a cortical parcellation. An image whose
-header cannot be read ranks after every readable one, so it is used only when
-nothing else is left (and then fails when loaded).
+1.5 x 1.5 x 4 mm, too coarse for a cortical parcellation. A damaged image
+(downloaded, but its header cannot be read) ranks after every readable one, so
+it is used only when nothing else is left (and then fails when loaded).
+
+An image that is not downloaded (a link with no target, or an unlocked
+git-annex pointer) is different: it keeps its place in the order. If it ranks
+above every other usable image it is the choice, and the subject fails with the
+command to fetch it, instead of the next image being segmented in its place.
 
 Every caller that needs the input path uses this, so segmentation and the
 recorded provenance name the same file. The choice and every skipped
 alternative are logged.
 """
 import re
+import shlex
 from collections import namedtuple
 from pathlib import Path
 
 DEFAULT_MAX_VOXEL_SIZE = 2.0  # mm, any dimension
 
+# A git-annex pointer is a small text file that holds the object's key.
+_ANNEX_POINTER_START = b"/annex/objects/"
+_ANNEX_POINTER_MAX_BYTES = 32 * 1024
+
 # chosen: Path or None; not_used: fine-enough Paths ranked below the choice;
-# too_coarse: (Path, voxel size tuple) pairs over the limit.
-AnatChoice = namedtuple("AnatChoice", ["chosen", "not_used", "too_coarse"])
+# too_coarse: (Path, voxel size tuple) pairs over the limit; unreadable: damaged
+# Paths; not_downloaded: every Path that is not downloaded, best first.
+AnatChoice = namedtuple(
+    "AnatChoice", ["chosen", "not_used", "too_coarse", "unreadable", "not_downloaded"],
+    defaults=((), ()))
 
 
 def _candidates(anat_dir, subject, session, suffix):
@@ -71,19 +84,47 @@ def rank_anat_inputs(bids_dir, subject, session=None, suffix="T1w"):
     return [path for path, _ in sorted(_candidates(anat_dir, subject, session, suffix), key=_rank)]
 
 
+def is_downloaded(path):
+    """False if ``path`` has no content yet: no file, or a git-annex pointer.
+
+    A file that cannot be read counts as downloaded, so it is handled as damaged.
+    """
+    path = Path(path)
+    try:
+        if not path.exists():  # follows links
+            return False
+        if path.is_file() and path.stat().st_size < _ANNEX_POINTER_MAX_BYTES:
+            with open(path, "rb") as f:
+                return f.read(len(_ANNEX_POINTER_START)) != _ANNEX_POINTER_START
+    except OSError:
+        pass
+    return True
+
+
+def read_geometry(path):
+    """(voxel size, extent) in mm of the first three axes, from the header only."""
+    import nibabel as nib
+    header = nib.load(str(path)).header
+    zooms = [float(z) for z in header.get_zooms()[:3]]
+    extent = [z * n for z, n in zip(zooms, header.get_data_shape()[:3])]
+    return (tuple(round(z, 3) for z in zooms),
+            tuple(round(e, 3) for e in extent))
+
+
 def voxel_size(path):
     """Voxel size in mm of the first three dimensions, from the header only."""
-    import nibabel as nib
-    return tuple(round(float(z), 3) for z in nib.load(str(path)).header.get_zooms()[:3])
+    return read_geometry(path)[0]
 
 
 def choose_anat_input(bids_dir, subject, session=None, suffix="T1w",
                       max_voxel_size=None, logger=None):
     """Pick the image to segment; see the module docstring for the order."""
     ranked = rank_anat_inputs(bids_dir, subject, session, suffix)
-    fine, unreadable, too_coarse = [], [], []
+    fine, unreadable, too_coarse, not_downloaded = [], [], [], []
     for path in ranked:
-        if max_voxel_size is not None:
+        if not is_downloaded(path):
+            not_downloaded.append(path)
+        elif max_voxel_size is not None:
             try:
                 zooms = voxel_size(path)
             except Exception:
@@ -94,12 +135,15 @@ def choose_anat_input(bids_dir, subject, session=None, suffix="T1w",
                 continue
         fine.append(path)
     fine += unreadable
-    choice = AnatChoice(fine[0] if fine else None, fine[1:], too_coarse)
+    choice = AnatChoice(fine[0] if fine else None, fine[1:], too_coarse,
+                        tuple(unreadable), tuple(not_downloaded))
     if logger is not None:
         if choice.chosen is not None:
             logger.info(f"{suffix} input: {choice.chosen.name}")
         for path in choice.not_used:
             logger.info(f"  not used: {path.name}")
+        for path in not_downloaded:
+            logger.warning(f"  not downloaded: {path.name}")
         for path in unreadable:
             logger.warning(f"  header unreadable, ranked last: {path.name}")
         for path, zooms in too_coarse:
@@ -120,6 +164,14 @@ def bids_relative(path, bids_dir):
         return Path(path).relative_to(Path(bids_dir)).as_posix()
     except ValueError:
         return Path(path).name
+
+
+def missing_download_message(paths, bids_dir):
+    """Why the run stops, and how to fetch ``paths``."""
+    files = " ".join(shlex.quote(bids_relative(p, bids_dir)) for p in paths)
+    return (f"not downloaded: {files}. In the BIDS folder, run `datalad get {files}` "
+            "and try again. If the data is downloaded, check that the folder the "
+            "links point to is mounted in the container.")
 
 
 def recorded_anat_input(subject_dir, bids_dir):
