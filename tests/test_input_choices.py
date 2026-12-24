@@ -210,3 +210,35 @@ def test_unusable_file(tmp_path, content, message):
 def test_missing_file(tmp_path):
     with pytest.raises(FileNotFoundError):
         read_choices(tmp_path / "none.tsv")
+
+
+def test_two_quote_marks_do_not_hide_the_rows_between_them(tmp_path):
+    notes = ["", '"', "", '"', ""]
+    lines = [_line(f"sub-0{n}") + f"\t{note}" for n, note in enumerate(notes, 1)]
+    path = _write(tmp_path, lines, HEADER + "\tnote")
+    with pytest.raises(ChoicesError, match="^line 3: .*quote mark"):
+        read_choices(path)
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_unclosed_quote_names_the_line_it_is_on(tmp_path, ending):
+    lines = [HEADER, _line(), _line(filename='"' + RUN2), _line("sub-02"),
+             _line("sub-03")]
+    path = tmp_path / "input_choices.tsv"
+    path.write_bytes((ending.join(lines) + ending).encode())
+    with pytest.raises(ChoicesError, match="^line 3: .*quote mark"):
+        read_choices(path)
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_line_numbers_with_quoted_cells_and_blank_lines(tmp_path, ending):
+    lines = [HEADER, _line(filename=f'"{RUN1}"'), "", _line("sub-02")]
+    path = tmp_path / "input_choices.tsv"
+    path.write_bytes(ending.join(lines).encode())
+    table = read_choices(path)
+    assert list(table) == [("01", "1"), ("02", "1")]
+    assert table[("01", "1")][0]["filename"] == RUN1
+
+    path.write_bytes(ending.join([*lines, "sub-03\tses-1"]).encode())
+    with pytest.raises(ChoicesError, match="^line 5: "):
+        read_choices(path)

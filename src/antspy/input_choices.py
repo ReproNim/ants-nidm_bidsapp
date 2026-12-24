@@ -56,17 +56,29 @@ def _check_header(header, line):
 
 
 def _numbered_rows(text):
-    """``(line number, stripped cells)`` of every line that is not blank."""
+    """``(line number, stripped cells)`` of every line that is not blank.
+
+    A cell never spans lines here. One that does comes from a stray quote
+    mark, which would otherwise take the rows after it into that cell.
+    """
     reader = csv.reader(io.StringIO(text, newline=""), delimiter="\t", strict=True)
+    last = 0  # line where the previous record ended
+
+    def unreadable(reason):
+        return ChoicesError(
+            f"line {last + 1}: cannot read this line ({reason}). Check for a "
+            "quote mark (\") that starts a cell, and remove it.")
+
     try:
         for cells in reader:
+            if reader.line_num > last + 1:
+                raise unreadable("a cell runs over several lines")
+            last = reader.line_num
             cells = [cell.strip() for cell in cells]
             if any(cells):
-                yield reader.line_num, cells
+                yield last, cells
     except csv.Error as error:
-        raise ChoicesError(
-            f"line {reader.line_num}: cannot read this line ({error}). Check "
-            "for a quote mark that is not closed.") from error
+        raise unreadable(error) from error
 
 
 def read_choices(path):
