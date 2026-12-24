@@ -53,12 +53,21 @@ def _kind(rows, decision, review):
 
 
 def _waits_by_cells(rows):
-    """Whether a session that was not checked this run still waits for the user."""
+    """Whether a session that was not checked this run still waits for the user.
+
+    The cells are read in the order decide reads them, so both checks agree.
+    """
     reviewed = {row["reviewed"] for row in rows}
+    if "yes" in reviewed:
+        return False
     if "changed" in reviewed:
         return True
-    on_default = all((row["use"] == "yes") == (row["default"] == "yes") for row in rows)
-    return on_default and not reviewed & {"yes", "bulk"}
+    marked = [row for row in rows if row["use"] == "yes"]
+    if not marked:
+        return True
+    if any(row["default"] != "yes" for row in marked):
+        return False
+    return "bulk" not in reviewed
 
 
 def _download_commands(reviews):

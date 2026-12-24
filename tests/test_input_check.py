@@ -240,21 +240,31 @@ def test_one_subject_still_reports_others_open(tmp_path):
     assert "other subjects still waiting for a decision: 1" in _summary(tmp_path)
 
 
+# One case or more for each rule of _waits_by_cells, in its order.
 @pytest.mark.parametrize("edits, status", [
     ([(1, {"reviewed": "yes"})], 0),
-    ([(1, {"use": "no"}), (2, {"use": "yes"})], 0),
-    ([(1, {"use": "no", "reviewed": "yes"})], 0),
+    ([(1, {"reviewed": "yes"}), (2, {"reviewed": "changed"})], 0),
+    ([(1, {"use": "no", "reviewed": "yes"}), (2, {"reviewed": "changed"})], 0),
     ([(1, {"reviewed": "changed"})], 3),
     ([(1, {"use": "no"}), (2, {"use": "yes", "reviewed": "changed"})], 3),
-], ids=["reviewed", "moved", "left_out", "changed", "moved_but_changed"])
-def test_other_subjects_count_by_their_cells(tmp_path, edits, status):
+    ([(1, {"use": "no"})], 3),
+    ([(1, {"use": "no", "reviewed": "bulk"}), (2, {"reviewed": "bulk"})], 3),
+    ([(1, {"use": "no"}), (2, {"use": "yes"})], 0),
+    ([(1, {"reviewed": "bulk"}), (2, {"reviewed": "bulk"})], 0),
+    ([], 3),
+], ids=["reviewed", "reviewed_and_changed", "left_out_and_changed", "changed",
+        "moved_but_changed", "unmarked", "unmarked_bulk", "moved", "bulk",
+        "untouched"])
+def test_one_subject_and_full_check_agree(tmp_path, edits, status):
     _two_runs(tmp_path / "bids", "01")
     _image(tmp_path / "bids", "02")
     assert _check(tmp_path) == 3
     for run, cells in edits:
         _edit(tmp_path, "01", run, **cells)
 
+    # First the check of sub-02, which leaves the rows of sub-01 as they are.
     assert _check(tmp_path, "--participant-label", "sub-02") == status
+    assert _check(tmp_path) == status
 
 
 def test_unknown_subject_exits_one(tmp_path, caplog):
