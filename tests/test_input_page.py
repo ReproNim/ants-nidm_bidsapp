@@ -319,3 +319,62 @@ def test_interrupted_write_leaves_no_half_file(tmp_path, monkeypatch):
         write_page(tmp_path / "out", {}, [], bids_dir=tmp_path)
 
     assert list((tmp_path / "out").iterdir()) == []
+
+
+@pytest.mark.parametrize("pictures", [True, False])
+def test_out_of_date_pictures_are_removed(tmp_path, pictures):
+    bids = tmp_path / "bids"
+    first = _save(_anat(bids, run=1))
+    second = _save(_anat(bids, run=2))
+    third = _save(_anat(bids, run=3))
+    fourth = _save(_anat(bids, run=4))
+    _two_runs(bids, "02")
+    reviews, table = _reviews_and_table(bids, "01", "02")
+    _page(tmp_path, table, reviews)
+    (tmp_path / "out" / "pictures" / "notes.png").write_bytes(b"not ours")
+    first.write_bytes(b"not a nifti image" * 100)
+    second.unlink()
+    second.symlink_to(second.parent / "no-such-object")
+    import numpy as np
+    _save(third, affine=np.diag([4.0, 4.0, 4.0, 1.0]))
+
+    reviews, table = _reviews_and_table(bids, "01")
+    # A row the user deleted still loses its old picture.
+    del table["01", None][1]
+    _page(tmp_path, table, reviews, subject="01", pictures=pictures)
+
+    kept = ["notes.png", f"{fourth.name}.png",
+            "sub-02_run-1_T1w.nii.gz.png", "sub-02_run-2_T1w.nii.gz.png"]
+    assert _pictures(tmp_path) == sorted(kept)
+
+    reviews, table = _reviews_and_table(bids, "01", "02")
+    page = _page(tmp_path, table, reviews[1:], subject="02")
+    for figure in _figures(page)[:3]:
+        assert "no picture; run the check for this subject" in figure
+
+
+def test_picture_of_an_image_that_now_fails_to_draw_is_removed(tmp_path):
+    bids = tmp_path / "bids"
+    _save(_anat(bids, run=1, ext=".nii"))
+    cut = _save(_anat(bids, run=2, ext=".nii"))
+    reviews, table = _reviews_and_table(bids)
+    _page(tmp_path, table, reviews)
+    cut.write_bytes(cut.read_bytes()[:400])
+
+    reviews, table = _reviews_and_table(bids)
+    _page(tmp_path, table, reviews)
+
+    assert _pictures(tmp_path) == ["sub-01_run-1_T1w.nii.png"]
+
+
+def test_small_bright_block_is_not_drawn_black(tmp_path):
+    import numpy as np
+    data = np.full((40, 40, 40), 10, dtype=np.float32)
+    data[19:22, 19:22, 19:22] = 50  # under 1% of each slice
+    path = _save(tmp_path / "a.nii.gz", data)
+
+    draw_slices(path, tmp_path / "a.png")
+
+    pixels = _pixels(tmp_path / "a.png")
+    assert pixels.max() == 255
+    assert pixels.min() == 0

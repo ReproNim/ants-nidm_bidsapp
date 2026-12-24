@@ -92,8 +92,10 @@ def draw_slices(image_path, png_path):
     from PIL import Image
     slices = _middle_slices(image_path)
 
-    low, high = np.percentile(
-        np.concatenate([plane.ravel() for plane, _ in slices]), (1, 99))
+    values = np.concatenate([plane.ravel() for plane, _ in slices])
+    low, high = np.percentile(values, (1, 99))
+    if high == low:  # nearly all one value: keep what differs visible
+        low, high = values.min(), values.max()
     sizes = [(plane.shape[1] * across, plane.shape[0] * up)  # (width, height) in mm
              for plane, (up, across) in slices]
     scale = min(_HEIGHT / max(height for _, height in sizes),
@@ -144,6 +146,20 @@ def _draw_all(images, pictures_dir):
         return {name: why for name, why in pool.map(draw, images.items()) if why}
 
 
+def _remove_outdated(reviewed, failed, pictures_dir):
+    """Remove the pictures of reviewed images that can no longer be drawn.
+
+    A later run that does not review the session would show them as current.
+    """
+    for candidates in reviewed.values():
+        for name, candidate in candidates.items():
+            if candidate.status == "ok" and name not in failed:
+                continue
+            path = pictures_dir / _picture_name(name)
+            if os.path.isfile(path):
+                path.unlink()
+
+
 def _img(filename):
     name = _picture_name(filename)
     return (f'<img src="pictures/{quote(name)}" '
@@ -165,7 +181,8 @@ def write_page(out_dir, table, reviews, *, bids_dir, pictures=True, subject=None
 
     ``table`` is as merge_choices returns it, and ``reviews`` are the
     SessionReviews of this run: of every subject, or of ``subject`` only.
-    Sessions not reviewed keep the pictures an earlier run drew.
+    Sessions not reviewed keep the pictures an earlier run drew. Those of
+    reviewed images that can no longer be drawn are removed.
     """
     out_dir = Path(out_dir)
     pictures_dir = out_dir / "pictures"
@@ -188,6 +205,7 @@ def write_page(out_dir, table, reviews, *, bids_dir, pictures=True, subject=None
             if candidate is not None and candidate.status == "ok":
                 images[name] = candidate.path
         failed = _draw_all(images, pictures_dir)
+    _remove_outdated(reviewed, failed, pictures_dir)
 
     def picture(key, name):
         """What a row shows as its picture, as HTML."""
