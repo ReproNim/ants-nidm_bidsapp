@@ -621,6 +621,9 @@ class ANTsSegmentation:
         # Save labeled image
         label_filename = f"sub-{bids_subject}{session_part}_space-orig_dseg.nii.gz"
         label_path = anat_dir / label_filename
+        # A sidecar from an earlier run names the previous image. Remove it
+        # first, so a failed save cannot leave it beside the new segmentation.
+        Path(str(label_path).replace('.nii.gz', '.json')).unlink(missing_ok=True)
         ants.image_write(segmentation['segmentation'], str(label_path))
         # A lookup table from an earlier run describes the previous image.
         dseg_tsv_path(label_path).unlink(missing_ok=True)

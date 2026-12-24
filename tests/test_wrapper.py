@@ -686,6 +686,36 @@ class TestANTsSegmentation(unittest.TestCase):
             self._save([35, 17], "fusion")
         self.assertEqual(list(Path(first['segmentation']).parent.glob("*.tsv*")), [])
 
+    def test_a_failed_save_leaves_no_sidecar_from_the_earlier_run(self):
+        """The earlier sidecar names the earlier image. Beside a new dseg it
+        would record the wrong input."""
+        import nibabel as nib
+        first = self._save([16, 17], "quick")
+        sidecar = Path(first['segmentation'].replace('.nii.gz', '.json'))
+        self.assertTrue(sidecar.exists())
+        dseg_written = []
+
+        def write_then_fail(img, path):
+            if dseg_written:
+                raise OSError("disk quota exceeded")
+            dseg_written.append(sidecar.exists())
+            nib.save(nib.Nifti1Image(np.asarray(img.numpy(), dtype=np.float32), np.eye(4)),
+                     str(path))
+
+        seg = MagicMock()
+        seg.numpy.return_value = np.full((3, 2, 2), 16, dtype=np.float32)
+        seg.spacing = (1.0, 1.0, 1.0)
+        with patch('src.antspy.wrapper.ants.image_write', side_effect=write_then_fail):
+            with self.assertRaises(OSError):
+                self.segmenter.save_results(
+                    {'segmentation': seg, 'probabilityimages': [seg],
+                     'segmentation_numbers': [16], 'BrainExtractionMask': seg},
+                    "01", "1", input_t1w=str(self.bids_dir / "sub-01_T1w.nii.gz"),
+                    method="quick")
+        # Gone before the new dseg was written, not only after the failure.
+        self.assertEqual(dseg_written, [False])
+        self.assertFalse(sidecar.exists())
+
     def test_save_results_requires_the_method(self):
         with self.assertRaisesRegex(ValueError, "needs the segmentation method"):
             self._save([35], None)
