@@ -227,7 +227,7 @@ def _fresh_rows(review):
 
 
 def _written_by_check(row):
-    """Rows added by hand leave the default cell blank."""
+    """A row added by hand has a blank default cell until a run fills it in."""
     return row["default"] in ("yes", "no")
 
 
@@ -292,6 +292,7 @@ def _merge_session(rows, review):
             new_rows.append(dict(row, use="no"))
     new_rows += unknown
 
+    before = decide(rows, review).kind
     # A session with only hand-added rows was never checked, so nothing changed.
     reason = None
     if any(_written_by_check(row) for row in rows):
@@ -303,21 +304,20 @@ def _merge_session(rows, review):
         elif ("bulk" in words and "yes" not in words
               and old_default and old_default != new_default):
             reason = "the default image changed."
+        elif before == "open" and old_default and not new_default:
+            # Without a mark or a default, the rows would look untouched.
+            reason = "the default image changed."
 
-    refreshed = []
     for row in new_rows:
         now = fresh.get(_clean_name(row["filename"]))
+        # Invalid rows stay as typed, so a hand-added row is left alone there.
+        if now and (_written_by_check(row) or before != "invalid"):
+            row.update({c: now[c] for c in ("voxel_size_mm", "flag", "default")})
         if reason:
             row["reviewed"] = "changed"
-        if now and _written_by_check(row):
-            row.update(voxel_size_mm=now["voxel_size_mm"], flag=now["flag"])
-            refreshed.append(dict(row, default=now["default"]))
-        else:
-            refreshed.append(row)
-    # If the default moves onto the user's mark, the rows would look untouched
-    # and a later run could replace them. Then the old default cells stay.
-    if not _untouched(refreshed, review):
-        new_rows = refreshed
+        elif before in ("user", "left_out"):
+            # The default cells may no longer show that this was a choice.
+            row["reviewed"] = "yes"
 
     message = _changed_message(review, rows, new_rows, reason) if reason else None
     return new_rows, message

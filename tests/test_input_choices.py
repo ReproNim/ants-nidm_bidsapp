@@ -368,22 +368,53 @@ def test_rows_of_a_session_that_is_gone_are_removed(subject):
     assert "sub-01 ses-1" in messages[0] and "removed" in messages[0]
 
 
+def _merge_twice(review, old):
+    """The merged table, after checking that a second merge changes nothing."""
+    table, messages = merge_choices([review], old)
+    assert messages == []
+    assert merge_choices([review], table, accept_default=True) == (table, [])
+    return table
+
+
 @pytest.mark.parametrize("flags", [("several_runs",), ()])
 def test_rows_added_by_hand_are_kept_and_the_others_filled_in(flags):
-    added = _hand(2)
-    table, messages = merge_choices([_now(flags=flags)], {KEY: [added]})
-    assert messages == []
-    assert _summary(table[KEY]) == [(1, "yes", "no", "no"), (2, "", "yes", "")]
-    assert table[KEY][1] == added
+    table = _merge_twice(_now(flags=flags), {KEY: [_hand(2)]})
+    assert _summary(table[KEY]) == [(1, "yes", "no", "yes"), (2, "no", "yes", "yes")]
+    assert _cells(table[KEY][1:], "voxel_size_mm", "flag") == [
+        ("0.8 x 0.8 x 0.8", ",".join(flags) or "n/a")]
     assert decide(table[KEY], _now()).path == RUN2
-    assert merge_choices([_now(flags=flags)], table) == (table, [])
 
 
-def test_hand_added_mark_on_the_default_is_not_removed():
-    table, _ = merge_choices([_now(flags=())], {KEY: [_hand(1)]})
-    again, _ = merge_choices([_now(flags=())], table, accept_default=True)
-    assert again == table
-    assert decide(again[KEY], _now()).kind == "user"
+def test_hand_added_mark_on_the_default_stays_the_users_choice():
+    review = _now(flags=())
+    old = {KEY: [_hand(1)]}
+    assert decide(old[KEY], review).kind == "user"
+    table = _merge_twice(review, old)
+    assert _summary(table[KEY]) == [(1, "yes", "yes", "yes"), (2, "no", "no", "yes")]
+    assert decide(table[KEY], review).kind == "user"
+
+
+def test_new_scan_after_a_hand_added_row_left_the_session_out():
+    one = _now(runs=(1,), flags=())
+    table = _merge_twice(one, {KEY: [_hand(1, use="no", reviewed="yes")]})
+    assert _summary(table[KEY]) == [(1, "yes", "no", "yes")]
+    assert decide(table[KEY], one).kind == "left_out"
+
+    table, messages = merge_choices([_now()], table)
+    assert _summary(table[KEY]) == [
+        (1, "yes", "no", "changed"), (2, "no", "no", "changed")]
+    assert len(messages) == 1 and "leave the session out" in messages[0]
+    assert decide(table[KEY], _now()).kind == "open"
+
+
+@pytest.mark.parametrize("row", [
+    pytest.param(_hand(1, use="x"), id="wrong-word"),
+    pytest.param(_hand(2, reviewed="done"), id="wrong-reviewed"),
+])
+def test_invalid_hand_added_row_stays_as_typed(row):
+    table = _merge_twice(_now(), {KEY: [row]})
+    assert row in table[KEY]
+    assert decide(table[KEY], _now()).kind == "invalid"
 
 
 def test_untouched_rows_are_removed_when_nothing_blocks():
@@ -460,12 +491,15 @@ def test_same_files_keep_edits_and_refresh_the_other_cells():
 
 
 def test_default_moving_onto_the_choice_keeps_it_a_choice():
-    table, messages = merge_choices([_now(default=2)], _old(marked=2))
-    assert messages == []
-    assert decide(table[KEY], _now(default=2)).kind == "user"
-    assert merge_choices([_now(default=2)], table) == (table, [])
-    later, _ = merge_choices([_now(default=2, flags=())], table)
-    assert decide(later[KEY], _now(default=2)).kind == "user"
+    table = _merge_twice(_now(), _old(marked=2))
+    assert _summary(table[KEY]) == [(1, "yes", "no", "yes"), (2, "no", "yes", "yes")]
+    moved = _now(default=2)
+    table = _merge_twice(moved, table)
+    table = _merge_twice(moved, table)
+    assert _summary(table[KEY]) == [(1, "no", "no", "yes"), (2, "yes", "yes", "yes")]
+    assert decide(table[KEY], moved).kind == "user"
+    later = _merge_twice(_now(default=2, flags=()), table)
+    assert decide(later[KEY], moved).kind == "user"
 
 
 @pytest.mark.parametrize("old", [
@@ -494,9 +528,12 @@ def test_mark_on_a_too_coarse_image_stays():
 def test_unfinished_edit_survives_a_time_without_a_usable_image():
     coarse = _now(default=None, flags=("no_usable_image",), run1="too_coarse",
                   run2="too_coarse")
-    table, _ = merge_choices([coarse], _old(marked=None))
-    table, _ = merge_choices([_now()], table)
-    assert _cells(table[KEY], "use") == [("no",), ("no",)]
+    table, messages = merge_choices([coarse], _old(marked=None))
+    assert _cells(table[KEY], "default", "reviewed") == [("no", "changed")] * 2
+    assert len(messages) == 1 and "default image changed" in messages[0]
+    table = _merge_twice(_now(), table)
+    assert _summary(table[KEY]) == [
+        (1, "yes", "no", "changed"), (2, "no", "no", "changed")]
 
 
 def test_removing_the_default_row_is_not_undone_silently():
@@ -522,7 +559,8 @@ def test_accept_default_marks_untouched_sessions():
 ])
 def test_accept_default_leaves_touched_sessions(old):
     table, _ = merge_choices([_now()], old, accept_default=True)
-    assert _cells(table[KEY], "use", "reviewed") == _cells(old[KEY], "use", "reviewed")
+    assert _cells(table[KEY], "use") == _cells(old[KEY], "use")
+    assert "bulk" not in {row["reviewed"] for row in table[KEY]}
 
 
 def test_rerun_without_changes_gives_the_same_table(tmp_path):
