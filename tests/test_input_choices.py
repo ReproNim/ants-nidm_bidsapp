@@ -1,4 +1,6 @@
 """The table where users say which image to use."""
+import datetime
+import os
 import sys
 from pathlib import Path
 
@@ -7,7 +9,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.antspy.input_choices import (  # noqa: E402
-    COLUMNS, ChoicesError, Decision, decide, read_choices)
+    COLUMNS, ChoicesError, Decision, decide, merge_choices, read_choices,
+    write_choices)
 from src.antspy.input_review import Candidate, SessionReview  # noqa: E402
 
 RUN1 = "sub-01/ses-1/anat/sub-01_ses-1_run-1_T1w.nii.gz"
@@ -242,3 +245,354 @@ def test_line_numbers_with_quoted_cells_and_blank_lines(tmp_path, ending):
     path.write_bytes(ending.join([*lines, "sub-03\tses-1"]).encode())
     with pytest.raises(ChoicesError, match="^line 5: "):
         read_choices(path)
+
+
+# Writing the table again
+
+KEY = ("01", "1")
+
+
+def _name(run, session="1"):
+    return (f"sub-01/ses-{session}/anat/"
+            f"sub-01_ses-{session}_run-{run}_T1w.nii.gz")
+
+
+def _now(runs=(1, 2), default=1, flags=("several_runs",), session="1",
+         subject="01", voxel=(0.8, 0.8, 0.8), **status):
+    """The review of a session as it is on disk now."""
+    folder = Path(f"/data/bids/sub-{subject}/ses-{session}/anat")
+    paths = {n: folder / f"sub-{subject}_ses-{session}_run-{n}_T1w.nii.gz"
+             for n in runs}
+    candidates = tuple(
+        Candidate(path, status.get(f"run{n}", "ok"),
+                  None if status.get(f"run{n}") in ("unreadable", "not_downloaded")
+                  else voxel)
+        for n, path in paths.items())
+    return SessionReview(subject, session, candidates, paths.get(default), (),
+                         flags)
+
+
+def _old(marked=1, reviewed="no", default=1, runs=(1, 2)):
+    """Rows as the check wrote them, then with the user's mark and word."""
+    return {KEY: [_row(_name(n), "yes" if n == default else "no",
+                       "yes" if n == marked else "no", reviewed)
+                  for n in runs]}
+
+
+def _hand(run, use="yes", reviewed="", default=""):
+    row = _row(_name(run), default, use, reviewed)
+    row.update(voxel_size_mm="", flag="")
+    return row
+
+
+def _cells(rows, *columns):
+    return [tuple(row[c] for c in columns) for row in rows]
+
+
+def _summary(rows):
+    """(run or file name, default, use, reviewed) of each row."""
+    def short(name):
+        return int(name.split("_run-")[1].split("_")[0]) if "_run-" in name else name
+    return [(short(r["filename"]), r["default"], r["use"], r["reviewed"])
+            for r in rows]
+
+
+def test_new_rows_for_a_session_that_needs_a_decision():
+    table, messages = merge_choices([_now(flags=("several_runs", "contrast"))], {})
+    assert messages == []
+    assert table == {KEY: [
+        {"participant_id": "sub-01", "session_id": "ses-1", "filename": _name(n),
+         "voxel_size_mm": "0.8 x 0.8 x 0.8", "flag": "several_runs,contrast",
+         "default": default, "use": default, "reviewed": "no"}
+        for n, default in ((1, "yes"), (2, "no"))]}
+
+
+def test_session_without_a_session_folder_or_flags_in_the_cells():
+    review = SessionReview("01", None, (), None, (), ("no_usable_image",))
+    table, _ = merge_choices([review], {})
+    assert table == {("01", None): [
+        {"participant_id": "sub-01", "session_id": "n/a", "filename": "n/a",
+         "voxel_size_mm": "n/a", "flag": "no_usable_image", "default": "no",
+         "use": "no", "reviewed": "no"}]}
+
+
+def test_unknown_voxel_size_and_no_flags():
+    review = _now(flags=(), run2="not_downloaded", voxel=(1.0, 1.0, 1.2000000476837158))
+    table, _ = merge_choices([review], {KEY: [_hand(1)]})
+    assert _cells(table[KEY][1:], "voxel_size_mm", "flag") == [("n/a", "n/a")]
+    table, _ = merge_choices([_now(voxel=(1.0, 1.0, 1.2000000476837158))], {})
+    assert table[KEY][0]["voxel_size_mm"] == "1 x 1 x 1.2"
+
+
+def test_no_rows_and_nothing_blocking_gives_no_rows():
+    assert merge_choices([_now(flags=("only_acq",))], {}) == ({}, [])
+
+
+def test_damaged_default_is_not_marked():
+    review = _now(flags=("unreadable",), run1="unreadable", run2="unreadable")
+    table, _ = merge_choices([review], {})
+    assert _summary(table[KEY]) == [(1, "yes", "no", "no"), (2, "no", "no", "no")]
+    assert decide(table[KEY], review).kind == "open"
+    again, _ = merge_choices([review], table, accept_default=True)
+    assert again == table
+
+
+def test_damaged_rows_are_refreshed_as_untouched():
+    review = _now(runs=(1, 2, 3), flags=("unreadable",), run1="unreadable",
+                  run2="unreadable", run3="unreadable")
+    before, _ = merge_choices(
+        [_now(flags=("unreadable",), run1="unreadable", run2="unreadable")], {})
+    table, messages = merge_choices([review], before)
+    assert messages == []
+    assert _summary(table[KEY]) == [
+        (1, "yes", "no", "no"), (2, "no", "no", "no"), (3, "no", "no", "no")]
+
+
+def test_subjects_outside_the_limit_are_unchanged():
+    other = {**_row("gone", "yes", "yes"), "participant_id": "sub-02"}
+    tenth = {**other, "participant_id": "sub-10"}
+    old = {("10", "1"): [tenth], ("02", "1"): [other]}
+    table, messages = merge_choices([_now()], old, subject="01",
+                                    accept_default=True)
+    assert messages == []
+    assert list(table) == [KEY, ("02", "1"), ("10", "1")]
+    assert table[("02", "1")] == [other]
+    assert table[("10", "1")] == [tenth]
+
+
+@pytest.mark.parametrize("subject", [None, "01"])
+def test_rows_of_a_session_that_is_gone_are_removed(subject):
+    table, messages = merge_choices([], _old(reviewed="yes"), subject=subject)
+    assert table == {}
+    assert len(messages) == 1
+    assert "sub-01 ses-1" in messages[0] and "removed" in messages[0]
+
+
+@pytest.mark.parametrize("flags", [("several_runs",), ()])
+def test_rows_added_by_hand_are_kept_and_the_others_filled_in(flags):
+    added = _hand(2)
+    table, messages = merge_choices([_now(flags=flags)], {KEY: [added]})
+    assert messages == []
+    assert _summary(table[KEY]) == [(1, "yes", "no", "no"), (2, "", "yes", "")]
+    assert table[KEY][1] == added
+    assert decide(table[KEY], _now()).path == RUN2
+    assert merge_choices([_now(flags=flags)], table) == (table, [])
+
+
+def test_hand_added_mark_on_the_default_is_not_removed():
+    table, _ = merge_choices([_now(flags=())], {KEY: [_hand(1)]})
+    again, _ = merge_choices([_now(flags=())], table, accept_default=True)
+    assert again == table
+    assert decide(again[KEY], _now()).kind == "user"
+
+
+def test_untouched_rows_are_removed_when_nothing_blocks():
+    assert merge_choices([_now(flags=())], _old()) == ({}, [])
+
+
+@pytest.mark.parametrize("old", [
+    pytest.param(_old(), id="same"),
+    pytest.param(_old(reviewed=""), id="blank-reviewed"),
+    pytest.param(_old(runs=(1,)), id="new-image"),
+    pytest.param(_old(default=2, marked=2), id="other-default"),
+])
+def test_untouched_rows_are_written_fresh(old):
+    fresh, _ = merge_choices([_now()], {})
+    assert merge_choices([_now()], old) == (fresh, [])
+
+
+@pytest.mark.parametrize("reviewed", ["yes", "bulk", "changed"])
+def test_chosen_image_that_is_gone_leaves_no_mark(reviewed):
+    old = _old(marked=2, reviewed=reviewed, runs=(1, 2, 3))
+    table, messages = merge_choices([_now(runs=(1, 3))], old)
+    assert _summary(table[KEY]) == [
+        (1, "yes", "no", "changed"), (3, "no", "no", "changed")]
+    assert len(messages) == 1
+    assert "sub-01 ses-1" in messages[0] and RUN2 in messages[0]
+    assert "leave the session out" in messages[0]
+
+
+@pytest.mark.parametrize("old, earlier", [
+    pytest.param(_old(marked=2), RUN2, id="moved-use"),
+    pytest.param(_old(reviewed="yes"), RUN1, id="reviewed"),
+    pytest.param(_old(reviewed="bulk"), RUN1, id="bulk"),
+])
+def test_new_image_asks_to_confirm_the_choice(old, earlier):
+    table, messages = merge_choices([_now(runs=(1, 2, 3), flags=())], old)
+    marks = [(r["use"], r["reviewed"]) for r in table[KEY]]
+    assert marks == [("yes" if r == earlier else "no", "changed")
+                     for r in (_name(1), _name(2), _name(3))]
+    assert len(messages) == 1
+    assert earlier in messages[0] and "reviewed to yes" in messages[0]
+
+
+def test_new_image_after_leaving_a_session_out():
+    table, messages = merge_choices(
+        [_now(runs=(1, 2, 3))], _old(marked=None, reviewed="yes"))
+    assert _cells(table[KEY], "use", "reviewed") == [("no", "changed")] * 3
+    assert "leave the session out" in messages[0]
+    assert decide(table[KEY], _now(runs=(1, 2, 3))).kind == "open"
+
+
+def test_changed_session_is_not_announced_twice():
+    table, _ = merge_choices([_now(runs=(1, 2, 3))], _old(reviewed="yes"))
+    assert merge_choices([_now(runs=(1, 2, 3))], table,
+                         accept_default=True) == (table, [])
+
+
+def test_bulk_and_another_default():
+    table, messages = merge_choices([_now(default=2)], _old(reviewed="bulk"))
+    assert _summary(table[KEY]) == [
+        (1, "no", "yes", "changed"), (2, "yes", "no", "changed")]
+    assert len(messages) == 1 and RUN1 in messages[0]
+
+
+def test_same_files_keep_edits_and_refresh_the_other_cells():
+    old = _old(marked=2, reviewed="yes")
+    old[KEY][1]["filename"] = "./" + RUN2
+    table, messages = merge_choices(
+        [_now(default=2, flags=("contrast",), voxel=(1, 1, 1))], old)
+    assert messages == []
+    assert _summary(table[KEY]) == [(1, "no", "no", "yes"), (2, "yes", "yes", "yes")]
+    assert table[KEY][1]["filename"] == "./" + RUN2
+    assert _cells(table[KEY], "voxel_size_mm", "flag") == [("1 x 1 x 1", "contrast")] * 2
+    assert old[KEY][0]["flag"] == "several_runs"  # the input is not changed
+
+
+def test_default_moving_onto_the_choice_keeps_it_a_choice():
+    table, messages = merge_choices([_now(default=2)], _old(marked=2))
+    assert messages == []
+    assert decide(table[KEY], _now(default=2)).kind == "user"
+    assert merge_choices([_now(default=2)], table) == (table, [])
+    later, _ = merge_choices([_now(default=2, flags=())], table)
+    assert decide(later[KEY], _now(default=2)).kind == "user"
+
+
+@pytest.mark.parametrize("old", [
+    pytest.param(_old(marked=None), id="no-mark"),
+    pytest.param({KEY: _rows(use2="yes")}, id="two-marks"),
+    pytest.param({KEY: _rows(use2="x")}, id="wrong-word"),
+    pytest.param({KEY: _rows(reviewed2="done")}, id="wrong-reviewed"),
+    pytest.param({KEY: _rows(use1="no") + [_hand(9)]}, id="unknown-file"),
+    pytest.param({KEY: _rows() + [_row(RUN2, "no", "yes")]}, id="row-twice"),
+])
+def test_unfinished_edits_and_mistakes_stay_as_typed(old):
+    for review in (_now(), _now(flags=())):
+        table, messages = merge_choices([review], old, accept_default=True)
+        assert messages == []
+        typed = [(r["filename"], r["use"], r["reviewed"]) for r in old[KEY]]
+        assert _cells(table[KEY], "filename", "use", "reviewed") == typed
+
+
+def test_mark_on_a_too_coarse_image_stays():
+    review = _now(run2="too_coarse")
+    table, _ = merge_choices([review], _old(marked=2))
+    assert _cells(table[KEY], "use") == [("no",), ("yes",)]
+    assert decide(table[KEY], review).kind == "invalid"
+
+
+def test_unfinished_edit_survives_a_time_without_a_usable_image():
+    coarse = _now(default=None, flags=("no_usable_image",), run1="too_coarse",
+                  run2="too_coarse")
+    table, _ = merge_choices([coarse], _old(marked=None))
+    table, _ = merge_choices([_now()], table)
+    assert _cells(table[KEY], "use") == [("no",), ("no",)]
+
+
+def test_removing_the_default_row_is_not_undone_silently():
+    old = {KEY: [_row(RUN2)]}
+    table, messages = merge_choices([_now()], old)
+    assert _cells(table[KEY], "use", "reviewed") == [("no", "changed")] * 2
+    assert len(messages) == 1
+
+
+def test_accept_default_marks_untouched_sessions():
+    table, messages = merge_choices([_now()], {}, accept_default=True)
+    assert messages == []
+    assert _cells(table[KEY], "use", "reviewed") == [("yes", "bulk"), ("no", "bulk")]
+    assert merge_choices([_now()], _old(), accept_default=True) == (table, [])
+    assert merge_choices([_now()], table) == (table, [])
+
+
+@pytest.mark.parametrize("old", [
+    pytest.param(_old(reviewed="yes"), id="reviewed"),
+    pytest.param(_old(reviewed="changed"), id="changed"),
+    pytest.param(_old(marked=2), id="moved-use"),
+    pytest.param(_old(marked=None), id="half-finished"),
+])
+def test_accept_default_leaves_touched_sessions(old):
+    table, _ = merge_choices([_now()], old, accept_default=True)
+    assert _cells(table[KEY], "use", "reviewed") == _cells(old[KEY], "use", "reviewed")
+
+
+def test_rerun_without_changes_gives_the_same_table(tmp_path):
+    reviews = [_now(), _now(subject="02", runs=(), default=None,
+                            flags=("no_usable_image",))]
+    first, _ = merge_choices(reviews, {})
+    write_choices(tmp_path / "t.tsv", first)
+    second, messages = merge_choices(reviews, read_choices(tmp_path / "t.tsv"))
+    assert (second, messages) == (first, [])
+    assert list(second) == [KEY, ("02", "1")]
+
+
+def test_written_table_reads_back_equal(tmp_path):
+    table, _ = merge_choices([_now()], {KEY: [_hand(2), _hand(1, use="")]})
+    table[KEY] += [dict(_row(name), participant_id="sub-01")
+                   for name in ('a "quoted" name', '"starts with a quote',
+                                "a\ttab", "Zoë")]
+    path = tmp_path / "new folder" / "input_choices.tsv"
+    assert write_choices(path, table) is None
+    assert read_choices(path) == table
+    data = path.read_bytes()
+    assert data.startswith(HEADER.encode() + b"\n") and b"\r" not in data
+    assert os.listdir(path.parent) == ["input_choices.tsv"]
+
+
+@pytest.mark.parametrize("cell", ["two\nlines", "two\rlines"])
+def test_cell_with_a_line_break_is_not_written(tmp_path, cell):
+    path = _write(tmp_path, [_line()])
+    before = path.read_bytes()
+    with pytest.raises(ChoicesError, match="sub-01 ses-1.*line break"):
+        write_choices(path, {KEY: [_row(cell)]})
+    assert path.read_bytes() == before
+    assert os.listdir(tmp_path) == ["input_choices.tsv"]
+
+
+def test_two_backups_in_one_second_are_both_kept(tmp_path, monkeypatch):
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 1, 2, 3, 4, 5)
+
+    monkeypatch.setattr("src.antspy.input_choices.datetime", Clock)
+    path = tmp_path / "input_choices.tsv"
+    contents, backups = [], []
+    for run in (1, 2, 3, 4):
+        backups.append(write_choices(path, {KEY: [_row(_name(run))]}))
+        contents.append(path.read_bytes())
+    stem = "input_choices_20260102-030405"
+    assert [b and b.name for b in backups] == [
+        None, f"{stem}.tsv", f"{stem}-2.tsv", f"{stem}-3.tsv"]
+    assert [b.read_bytes() for b in backups[1:]] == contents[:3]
+
+
+def test_failed_write_leaves_the_old_table(tmp_path, monkeypatch):
+    path = _write(tmp_path, [_line()])
+    before = path.read_bytes()
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        write_choices(path, {KEY: [_row(RUN2)]})
+    assert path.read_bytes() == before
+    assert not [p for p in os.listdir(tmp_path)
+                if p.endswith(".tmp") or p.startswith(".")]
+
+
+def test_rewriting_keeps_the_file_permissions(tmp_path):
+    path = _write(tmp_path, [_line()])
+    path.chmod(0o664)
+    write_choices(path, {KEY: [_row(RUN2)]})
+    assert path.stat().st_mode & 0o777 == 0o664

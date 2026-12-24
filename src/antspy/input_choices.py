@@ -1,4 +1,4 @@
-"""The table where users say which image to use, and what it means.
+"""The table where users say which image to use: reading, judging, writing.
 
 The table is tab-separated text with one row per candidate image. Users edit it
 by hand or in a spreadsheet program. The check command and the jobs both read
@@ -6,10 +6,17 @@ it with read_choices and judge a session's rows with decide.
 """
 import csv
 import io
+import os
 import re
+import shutil
+import uuid
 from dataclasses import dataclass
+from datetime import datetime
+from itertools import count
 from pathlib import Path, PurePosixPath
 from typing import Optional
+
+from natsort import natsorted
 
 COLUMNS = ("participant_id", "session_id", "filename", "voxel_size_mm", "flag",
            "default", "use", "reviewed")
@@ -122,6 +129,15 @@ def read_choices(path):
     return table
 
 
+def _session_name(subject, session):
+    return f"sub-{subject}" + (f" ses-{session}" if session else "")
+
+
+def _clean_name(filename):
+    """The filename cell without a leading "./" and the like."""
+    return PurePosixPath(filename).as_posix()
+
+
 def _candidates_by_name(review):
     """The session's candidates by their path relative to the BIDS folder."""
     # sub-*/[ses-*/]anat/<file>
@@ -135,9 +151,7 @@ def decide(rows, review):
 
     Only the review's candidates can be chosen. No file is read.
     """
-    session = f"sub-{review.subject}"
-    if review.session:
-        session += f" ses-{review.session}"
+    session = _session_name(review.subject, review.session)
 
     def invalid(problem):
         return Decision("invalid", None, "default", f"{session}: {problem}")
@@ -162,7 +176,7 @@ def decide(rows, review):
         return Decision("open", None, "default")
 
     value = marked[0]["filename"]
-    name = PurePosixPath(value).as_posix()  # drops a leading "./"
+    name = _clean_name(value)
     candidate = _candidates_by_name(review).get(name)
     if candidate is None:
         return invalid(f"use is yes for {value!r}, which is not an image of this "
@@ -185,3 +199,208 @@ def decide(rows, review):
     else:
         kind, decided_by = "default", "default"
     return Decision(kind, name, decided_by)
+
+
+def _files(review):
+    """The files a session's rows are about: its images, or "n/a" if none."""
+    return _candidates_by_name(review) or {"n/a": None}
+
+
+def _fresh_rows(review):
+    """The rows the check writes for a session nobody has edited, by filename."""
+    rows = {}
+    for name, candidate in _files(review).items():
+        is_default = candidate is not None and candidate.path == review.default
+        voxel = candidate.voxel_size if candidate else None
+        rows[name] = {
+            "participant_id": f"sub-{review.subject}",
+            "session_id": f"ses-{review.session}" if review.session else "n/a",
+            "filename": name,
+            "voxel_size_mm": " x ".join(f"{v:g}" for v in voxel) if voxel else "n/a",
+            "flag": ",".join(review.flags) or "n/a",
+            "default": "yes" if is_default else "no",
+            # A damaged default cannot be used, so nothing is marked.
+            "use": "yes" if is_default and candidate.status != "unreadable" else "no",
+            "reviewed": "no",
+        }
+    return rows
+
+
+def _written_by_check(row):
+    """Rows added by hand leave the default cell blank."""
+    return row["default"] in ("yes", "no")
+
+
+def _untouched(rows, review):
+    """Whether the rows are still as the check writes them."""
+    for row in rows:
+        if (not _written_by_check(row) or row["use"] not in ("yes", "no", "", "n/a")
+                or row["reviewed"] not in ("no", "", "n/a")):
+            return False
+    defaults = [row for row in rows if row["default"] == "yes"]
+    # Without a default row, the default's row may have been deleted by hand.
+    if len(defaults) > 1 or not (
+            defaults or all("no_usable_image" in row["flag"] for row in rows)):
+        return False
+    marks = [row["use"] == "yes" for row in rows]
+    if marks == [row["default"] == "yes" for row in rows]:
+        return True
+    # The check marks nothing when the default image is damaged.
+    candidates = _candidates_by_name(review)
+    damaged = (candidates.get(_clean_name(row["filename"])) for row in defaults)
+    return not any(marks) and any(
+        c is not None and c.status == "unreadable" for c in damaged)
+
+
+def _changed_message(review, old_rows, new_rows, reason):
+    marked = [row["filename"] for row in old_rows if row["use"] == "yes"]
+    if marked:
+        earlier = f"The earlier choice was {', '.join(marked)}."
+    elif any(row["reviewed"] == "yes" for row in old_rows):
+        earlier = "The earlier choice was to leave the session out."
+    else:
+        earlier = "No image was chosen before."
+    if any(row["use"] == "yes" for row in new_rows):
+        todo = "To confirm the marked image, set reviewed to yes."
+    else:
+        todo = ("No image is marked now. Mark one with yes in the use column, "
+                "or set reviewed to yes to leave the session out.")
+    return (f"{_session_name(review.subject, review.session)}: {reason} "
+            f"{earlier} {todo}")
+
+
+def _merge_session(rows, review):
+    """The new rows of one session, and a message if it has to be confirmed."""
+    fresh = _fresh_rows(review)
+    if not rows or _untouched(rows, review):
+        return (list(fresh.values()) if review.needs_decision else []), None
+
+    known, unknown, file_gone = {}, [], False
+    for row in rows:
+        name = _clean_name(row["filename"])
+        if name in fresh:
+            known.setdefault(name, []).append(dict(row))
+        elif _written_by_check(row):
+            file_gone = True
+        else:
+            unknown.append(dict(row))
+    new_rows = []
+    for name, row in fresh.items():
+        if name in known:
+            new_rows += known[name]
+        elif name != "n/a" or file_gone:
+            new_rows.append(dict(row, use="no"))
+    new_rows += unknown
+
+    # A session with only hand-added rows was never checked, so nothing changed.
+    reason = None
+    if any(_written_by_check(row) for row in rows):
+        words = {row["reviewed"] for row in rows}
+        old_default = {_clean_name(r["filename"]) for r in rows if r["default"] == "yes"}
+        new_default = {n for n, r in fresh.items() if r["default"] == "yes"}
+        if file_gone or set(known) != set(fresh):
+            reason = "the list of images changed."
+        elif ("bulk" in words and "yes" not in words
+              and old_default and old_default != new_default):
+            reason = "the default image changed."
+
+    refreshed = []
+    for row in new_rows:
+        now = fresh.get(_clean_name(row["filename"]))
+        if reason:
+            row["reviewed"] = "changed"
+        if now and _written_by_check(row):
+            row.update(voxel_size_mm=now["voxel_size_mm"], flag=now["flag"])
+            refreshed.append(dict(row, default=now["default"]))
+        else:
+            refreshed.append(row)
+    # If the default moves onto the user's mark, the rows would look untouched
+    # and a later run could replace them. Then the old default cells stay.
+    if not _untouched(refreshed, review):
+        new_rows = refreshed
+
+    message = _changed_message(review, rows, new_rows, reason) if reason else None
+    return new_rows, message
+
+
+def merge_choices(reviews, old, *, subject=None, accept_default=False):
+    """The new table and messages for the user, keeping the user's edits.
+
+    ``reviews`` are the SessionReviews of the dataset, or of ``subject`` only,
+    and ``old`` is the previous table as read_choices returns it. With
+    ``accept_default``, sessions nobody has decided on are marked "bulk".
+    No file is read or written.
+    """
+    table = {key: [dict(row) for row in rows] for key, rows in old.items()
+             if subject is not None and key[0] != subject}
+    messages = []
+    reviewed_keys = {(review.subject, review.session) for review in reviews}
+    for key in old:
+        if key not in reviewed_keys and key not in table:
+            messages.append(f"{_session_name(*key)}: this session has no anat "
+                            "folder any more, so its rows were removed.")
+
+    for review in reviews:
+        key = (review.subject, review.session)
+        rows, message = _merge_session(old.get(key, []), review)
+        if message:
+            messages.append(message)
+        if (accept_default and _untouched(rows, review)
+                and any(row["use"] == "yes" for row in rows)):
+            for row in rows:
+                row["reviewed"] = "bulk"
+        if rows:
+            table[key] = rows
+
+    order = natsorted(table, key=lambda key: (key[0], key[1] or ""))
+    return {key: table[key] for key in order}, messages
+
+
+def _table_text(table):
+    out = io.StringIO(newline="")
+    writer = csv.writer(out, delimiter="\t", lineterminator="\n")
+    writer.writerow(COLUMNS)
+    for key, rows in table.items():
+        for row in rows:
+            cells = [row[column] for column in COLUMNS]
+            if any("\n" in cell or "\r" in cell for cell in cells):
+                raise ChoicesError(
+                    f"{_session_name(*key)}: a cell has a line break. Remove it.")
+            writer.writerow(cells)
+    return out.getvalue()
+
+
+def _back_up(path):
+    """Copy the table to a new file named with the time, and return its path."""
+    stem = f"{path.stem}_{datetime.now():%Y%m%d-%H%M%S}"
+    content = path.read_bytes()
+    for number in count(1):
+        suffix = f"-{number}" if number > 1 else ""
+        backup = path.with_name(f"{stem}{suffix}{path.suffix}")
+        try:
+            with open(backup, "xb") as file:
+                file.write(content)
+            return backup
+        except FileExistsError:
+            continue
+
+
+def write_choices(path, table):
+    """Write the table, keeping a copy of the file it replaces.
+
+    Returns the path of that copy, or None if there was no file. The table is
+    replaced in one step, so a failed write leaves the old one.
+    """
+    path = Path(path)
+    data = _table_text(table).encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = _back_up(path) if path.exists() else None
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_bytes(data)
+        if backup:
+            shutil.copymode(path, temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return backup
