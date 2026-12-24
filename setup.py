@@ -212,6 +212,7 @@ install_requires = [
     "pandas>=1.3.0",
     "pytest>=7.0.0",
     "natsort>=8.0.0",
+    "Pillow",
 ]
 
 # Check if we're being called with a container build command
