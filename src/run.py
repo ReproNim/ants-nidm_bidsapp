@@ -400,14 +400,29 @@ def resolve_anat_choice(args, segmenter, derivatives_dir, bids_subject, bids_ses
                              suffix=args.modality, max_voxel_size=args.max_voxel_size)
 
 
-def read_recorded_input_choice(subject_dir):
-    """input_choice from the subject's existing processing_summary.json, or None."""
+def read_recorded_input_choice(subject_dir, bids_dir, logger):
+    """input_choice of the run that made the existing segmentation, or None.
+
+    processing_summary.json may come from a later job that failed or chose
+    another image. Its entry counts only if it names the image in the dseg
+    sidecar and records no failed or skipped segmentation.
+    """
     try:
         with open(Path(subject_dir) / "processing_summary.json") as f:
-            recorded = json.load(f).get("input_choice")
+            summary = json.load(f)
+        recorded = summary.get("input_choice")
     except (OSError, ValueError, AttributeError):
         return None
-    return recorded if isinstance(recorded, dict) else None
+    if not isinstance(recorded, dict):
+        return None
+    segmented = recorded_anat_input(subject_dir, bids_dir)
+    if (segmented is not None
+            and summary.get("input_file") == bids_relative(segmented.chosen, bids_dir)
+            and not summary.get("failure_reason") and not summary.get("skipped")):
+        return recorded
+    logger.warning("input_choice was not copied: the earlier "
+                   "processing_summary.json does not describe this segmentation")
+    return None
 
 
 def input_choice_entry(job_input):
@@ -491,9 +506,9 @@ def finish_job(logger, args, job_input, segmented, derivatives_dir, bids_subject
     """
     subject_dir = subject_output_dir(derivatives_dir, bids_subject, bids_session)
     # Read before the summary is replaced: with --skip-ants the earlier run's
-    # entry is kept, and so is its warning file.
+    # entry is kept if it fits the segmentation, and its warning file stays.
     input_choice = (input_choice_entry(job_input) if job_input
-                    else read_recorded_input_choice(subject_dir))
+                    else read_recorded_input_choice(subject_dir, args.bids_dir, logger))
     save_processing_summary(
         logger=logger, subject_dir=subject_dir, bids_subject=bids_subject,
         bids_session=bids_session, app_version=APP_VERSION,

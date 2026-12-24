@@ -2158,14 +2158,76 @@ class TestJobInputChoices(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertFalse((self._folder("1") / "input_warnings.txt").exists())
 
+    def _earlier_run(self, folder, segmented, summary):
+        """Outputs of a run that segmented `segmented`, as far as --skip-ants
+        reads them, with `summary` as its processing_summary.json."""
+        (folder / "anat").mkdir(parents=True, exist_ok=True)
+        if segmented:
+            source = segmented.relative_to(self.bids).as_posix()
+            sidecar = segmented.name.replace("_T1w.nii.gz", "_space-orig_dseg.json")
+            (folder / "anat" / sidecar).write_text(
+                json.dumps({"Sources": [f"bids:raw:{source}"]}))
+        (folder / "processing_summary.json").write_text(json.dumps(summary))
+
+    def test_skip_ants_copies_input_choice_only_for_the_segmented_image(self):
+        first, second = self._image("run-1"), self._image("run-2")
+        existing = self.temp_dir / "existing"
+        folder = existing / "sub-01"
+        recorded = {"decided_by": "user", "flags": [], "warnings": []}
+        named = {"input_choice": recorded,
+                 "input_file": "sub-01/anat/sub-01_run-1_T1w.nii.gz"}
+        other = dict(named, input_file="sub-01/anat/sub-01_run-2_T1w.nii.gz")
+        for case, segmented, summary, copied in (
+                ("same image", first, named, True),
+                ("only NIDM failed", first, dict(named, failure=1), True),
+                ("a later job chose another image", first, other, False),
+                ("a later job failed to segment", first,
+                 dict(named, failure_reason="out of memory"), False),
+                ("a later job left it out", first, dict(named, skipped=1), False),
+                ("no record of the segmented image", None, named, False),
+                ("no input file in the summary", first,
+                 {"input_choice": recorded}, False)):
+            with self.subTest(case):
+                shutil.rmtree(existing, ignore_errors=True)
+                self._earlier_run(folder, segmented, summary)
+
+                with self.assertLogs("job", level="INFO") as logs:
+                    status, _, _ = self._job(
+                        "--skip-ants", "--ants-input", existing, "--method", "quick")
+
+                self.assertEqual(status, 0)
+                written = json.loads((folder / "processing_summary.json").read_text())
+                self.assertEqual(written.get("input_choice"),
+                                 recorded if copied else None)
+                self.assertEqual("input_choice was not copied" in "\n".join(logs.output),
+                                 not copied)
+
+    def test_skip_ants_after_a_failed_job_that_chose_another_image(self):
+        first = self._image("run-1")
+        self._image("run-2")
+        self.assertEqual(self._job()[0], 0)
+        self._earlier_run(self._folder(), first, self._summary())
+        self._write_table(["no", "yes"])
+        self.assertEqual(
+            self._job("--input-choices", self.table, segmented=False)[0], 1)
+
+        status, _, _ = self._job(
+            "--skip-ants", "--ants-input", self.out, "--method", "quick")
+
+        self.assertEqual(status, 0)
+        summary = self._summary()
+        self.assertEqual(summary["input_file"],
+                         "sub-01/anat/sub-01_run-1_T1w.nii.gz")
+        self.assertNotIn("input_choice", summary)
+
     def test_session_skip_ants_keeps_the_recorded_input_choice(self):
-        self._image(session="1")
+        image = self._image(session="1")
         existing = self.temp_dir / "existing"
         folder = existing / "sub-01" / "ses-1"
-        folder.mkdir(parents=True)
         recorded = {"decided_by": "user", "flags": [], "warnings": ["a warning"]}
-        (folder / "processing_summary.json").write_text(
-            json.dumps({"input_choice": recorded}))
+        self._earlier_run(folder, image, {
+            "input_choice": recorded,
+            "input_file": "sub-01/ses-1/anat/sub-01_ses-1_T1w.nii.gz"})
         (folder / "input_warnings.txt").write_text("old")
 
         status, _, _ = self._job("--skip-ants", "--ants-input", existing,
@@ -2206,14 +2268,14 @@ class TestJobInputChoices(unittest.TestCase):
             self.assertEqual(stop.exception.code, 2)
 
     def test_skip_ants_keeps_the_recorded_input_choice(self):
-        self._image()
+        image = self._image()
         existing = self.temp_dir / "existing"
         folder = existing / "sub-01"
-        folder.mkdir(parents=True)
         recorded = {"decided_by": "bulk", "flags": ["several_runs"],
                     "warnings": ["a warning"]}
-        (folder / "processing_summary.json").write_text(
-            json.dumps({"input_choice": recorded}))
+        self._earlier_run(folder, image, {
+            "input_choice": recorded,
+            "input_file": "sub-01/anat/sub-01_T1w.nii.gz"})
         (folder / "input_warnings.txt").write_text("old")
 
         status, _, _ = self._job("--skip-ants", "--ants-input", existing,

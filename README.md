@@ -485,7 +485,9 @@ summary also names the chosen file (`input_file`) and the others
 (`inputs_not_used`, `inputs_too_coarse` with voxel sizes). When a job cannot
 segment the image or write its label table, the summary gives the reason
 (`failure_reason`). A failed NIDM conversion records no reason there. The
-segmentation's sidecar names the file in `Sources`.
+segmentation's sidecar names the file in `Sources`. `--skip-ants` keeps the
+earlier `input_choice` only if the earlier summary names that same file and gives
+no `failure_reason`; otherwise the new summary has no `input_choice`.
 
 #### Data not downloaded
 
