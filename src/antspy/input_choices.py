@@ -146,6 +146,38 @@ def candidates_by_name(review):
             for c in review.candidates}
 
 
+def judge_cells(rows):
+    """``(kind, problem)`` of one session's rows, as far as the cells alone tell.
+
+    ``kind`` is a Decision kind, and ``problem`` says why it is "invalid". No
+    dataset is needed, so this cannot say whether the marked image is usable.
+    decide adds that.
+    """
+    for row in rows:
+        if row["use"] not in ("yes", "no", "", "n/a"):
+            return "invalid", f"the use column says {row['use']!r}. Write yes or no."
+        if row["reviewed"] not in ("yes", "no", "bulk", "changed", "", "n/a"):
+            return "invalid", (f"the reviewed column says {row['reviewed']!r}. "
+                               "Write yes or no.")
+
+    marked = [row for row in rows if row["use"] == "yes"]
+    reviewed = {row["reviewed"] for row in rows}
+
+    if len(marked) > 1:
+        names = ", ".join(repr(row["filename"]) for row in marked)
+        return "invalid", (f"use is yes on {len(marked)} rows ({names}). "
+                           "Keep yes on one row only.")
+    if not marked:
+        return ("left_out" if "yes" in reviewed else "open"), None
+    if "yes" in reviewed:
+        return "user", None
+    if "changed" in reviewed:
+        return "changed", None
+    if marked[0]["default"] != "yes":
+        return "user", None
+    return ("bulk" if "bulk" in reviewed else "default"), None
+
+
 def decide(rows, review):
     """The Decision for one session, from its table rows and its SessionReview.
 
@@ -156,26 +188,15 @@ def decide(rows, review):
     def invalid(problem):
         return Decision("invalid", None, "default", f"{session}: {problem}")
 
-    for row in rows:
-        if row["use"] not in ("yes", "no", "", "n/a"):
-            return invalid(f"the use column says {row['use']!r}. Write yes or no.")
-        if row["reviewed"] not in ("yes", "no", "bulk", "changed", "", "n/a"):
-            return invalid(
-                f"the reviewed column says {row['reviewed']!r}. Write yes or no.")
+    kind, problem = judge_cells(rows)
+    if kind == "invalid":
+        return invalid(problem)
+    if kind == "left_out":
+        return Decision(kind, None, "user")
+    if kind == "open":
+        return Decision(kind, None, "default")
 
-    marked = [row for row in rows if row["use"] == "yes"]
-    reviewed = {row["reviewed"] for row in rows}
-
-    if len(marked) > 1:
-        names = ", ".join(repr(row["filename"]) for row in marked)
-        return invalid(f"use is yes on {len(marked)} rows ({names}). "
-                       "Keep yes on one row only.")
-    if not marked:
-        if "yes" in reviewed:
-            return Decision("left_out", None, "user")
-        return Decision("open", None, "default")
-
-    value = marked[0]["filename"]
+    value = next(row["filename"] for row in rows if row["use"] == "yes")
     name = clean_name(value)
     candidate = candidates_by_name(review).get(name)
     if candidate is None:
@@ -188,16 +209,7 @@ def decide(rows, review):
         return invalid(f"{value!r} is damaged and cannot be read. Choose another "
                        "image or replace the file.")
 
-    if "yes" in reviewed:
-        kind, decided_by = "user", "user"
-    elif "changed" in reviewed:
-        kind, decided_by = "changed", "user"
-    elif marked[0]["default"] != "yes":
-        kind, decided_by = "user", "user"
-    elif "bulk" in reviewed:
-        kind, decided_by = "bulk", "bulk"
-    else:
-        kind, decided_by = "default", "default"
+    decided_by = {"bulk": "bulk", "default": "default"}.get(kind, "user")
     return Decision(kind, name, decided_by)
 
 

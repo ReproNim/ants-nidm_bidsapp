@@ -228,16 +228,48 @@ def test_chosen_image_gone_exits_three_not_one(tmp_path, caplog):
     assert "changed since an earlier check: 1" in _summary(tmp_path)
 
 
+def _rows_of(tmp_path, subject):
+    return [r for r in _rows(tmp_path) if r["participant_id"] == f"sub-{subject}"]
+
+
 def test_one_subject_still_reports_others_open(tmp_path):
     _two_runs(tmp_path / "bids", "01")
     _image(tmp_path / "bids", "02")
     assert _check(tmp_path) == 3
+    before = _rows_of(tmp_path, "01")
 
     assert _check(tmp_path, "--participant-label", "02") == 3
 
-    assert len(_rows(tmp_path)) == 2
+    assert _rows_of(tmp_path, "01") == before and len(before) == 2
     assert "Only sub-02 was checked." in _summary(tmp_path)
     assert "other subjects still waiting for a decision: 1" in _summary(tmp_path)
+
+
+@pytest.mark.parametrize("edits", [
+    [(2, {"use": "yes"})],
+    [(1, {"reviewed": "yes"}), (2, {"use": "yes"})],
+    [(1, {"use": "maybe"})],
+    [(1, {"reviewed": "maybe"})],
+    [(1, {"reviewed": "yes"}), (2, {"reviewed": "maybe"})],
+], ids=["two_marks", "two_marks_reviewed", "bad_use", "bad_reviewed",
+        "bad_reviewed_beside_yes"])
+def test_one_subject_check_waits_for_mistakes_of_others(tmp_path, edits):
+    _two_runs(tmp_path / "bids", "01")
+    _image(tmp_path / "bids", "02")
+    assert _check(tmp_path) == 3
+    for run, cells in edits:
+        _edit(tmp_path, "01", run, **cells)
+    before = _rows_of(tmp_path, "01")
+
+    assert _check(tmp_path, "--participant-label", "02") == 3
+
+    assert _rows_of(tmp_path, "01") == before
+    summary = _summary(tmp_path)
+    assert "Sessions of other subjects with mistakes in their rows: 1\n" in summary
+    assert "without --participant-label" in summary
+    assert "still waiting for a decision" not in summary
+    assert "No session needs a decision" not in summary
+    assert _check(tmp_path) == 1
 
 
 # One case or more for each rule of _waits_by_cells, in its order.
@@ -345,7 +377,7 @@ def test_summary_counts_and_datalad_command(tmp_path):
             "Sessions checked: 5",
             "2 with several runs of the same scan (several_runs)",
             "1 with a damaged image (unreadable)",
-            "Sessions whose only image has an acq- label (no decision needed): 1",
+            "Sessions whose only usable image has an acq- label (no decision needed): 1",
             "Other sessions with images not downloaded, so voxel size not checked: 1",
             "Sessions without an anat folder: 1 (sub-04)",
             "no choice yet: 2",
@@ -360,3 +392,43 @@ def test_summary_counts_and_datalad_command(tmp_path):
     commands = [line.strip() for line in summary.splitlines() if "datalad get" in line]
     assert commands == ["datalad get sub-02/anat/sub-02_run-2_T1w.nii.gz"]
     assert "contrast" not in summary
+
+
+def test_acq_line_leaves_out_sessions_that_need_a_decision(tmp_path):
+    _image(tmp_path / "bids", "01", "acq-mprage")
+    _image(tmp_path / "bids", "02", "acq-mprage_ce-gad")
+
+    assert _check(tmp_path) == 3
+
+    assert ("Sessions whose only usable image has an acq- label (no decision "
+            "needed): 1\n") in _summary(tmp_path)
+
+
+def test_datalad_lists_only_images_that_are_needed(tmp_path):
+    for subject in ("01", "02", "03"):
+        _image(tmp_path / "bids", subject, "run-1")
+        _missing(tmp_path / "bids", subject, "run-2")
+    assert _check(tmp_path) == 3
+    _edit(tmp_path, "01", 1, use="no", reviewed="yes")  # left out
+    _edit(tmp_path, "02", 1, use="no")
+    _edit(tmp_path, "02", 2, use="yes")  # the missing image
+    _edit(tmp_path, "03", 1, reviewed="yes")  # the downloaded image
+
+    assert _check(tmp_path) == 0
+
+    commands = [line.strip() for line in _summary(tmp_path).splitlines()
+                if "datalad get" in line]
+    assert commands == ["datalad get sub-02/anat/sub-02_run-2_T1w.nii.gz"]
+
+
+def test_a_later_failure_leaves_no_old_summary(tmp_path):
+    _image(tmp_path / "bids", "01")
+    assert _check(tmp_path) == 0
+    assert (_out(tmp_path) / "summary.txt").is_file()
+    _two_runs(tmp_path / "bids", "02")
+
+    with patch("src.antspy.input_check.write_page", side_effect=OSError("disk full")):
+        assert _check(tmp_path) == 1
+
+    assert len(_rows(tmp_path)) == 2
+    assert not (_out(tmp_path) / "summary.txt").exists()

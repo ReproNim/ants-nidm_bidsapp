@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 from .input_choices import (
-    ChoicesError, candidates_by_name, decide, merge_choices, read_choices,
+    ChoicesError, candidates_by_name, decide, judge_cells, merge_choices, read_choices,
     write_choices)
 from .input_page import write_page
 from .input_review import BLOCKING, review_dataset
@@ -52,69 +52,70 @@ def _kind(rows, decision, review):
     return kind
 
 
-def _waits_by_cells(rows):
-    """Whether a session that was not checked this run still waits for the user.
+def _download_commands(reviews, decisions, waiting):
+    """One `datalad get` command per subject, for the images still needed.
 
-    The cells are read in the order decide reads them, so both checks agree.
+    That is every image not downloaded of a session that waits for a decision,
+    and the chosen image of a session that is decided.
     """
-    reviewed = {row["reviewed"] for row in rows}
-    if "yes" in reviewed:
-        return False
-    if "changed" in reviewed:
-        return True
-    marked = [row for row in rows if row["use"] == "yes"]
-    if not marked:
-        return True
-    if any(row["default"] != "yes" for row in marked):
-        return False
-    return "bulk" not in reviewed
-
-
-def _download_commands(reviews):
-    """One `datalad get` command per subject with images not downloaded."""
     files = {}
     for review in reviews:
+        key = (review.subject, review.session)
+        candidates = candidates_by_name(review)
+        if key in waiting:
+            wanted = candidates
+        elif key in decisions and decisions[key].path:
+            wanted = [decisions[key].path]
+        else:
+            continue
         files.setdefault(review.subject, []).extend(
-            name for name, candidate in candidates_by_name(review).items()
-            if candidate.status == "not_downloaded")
+            name for name in wanted if candidates[name].status == "not_downloaded")
     return ["datalad get " + " ".join(shlex.quote(name) for name in sorted(names))
             for names in files.values() if names]
 
 
-def _next_steps(waiting, no_usable_image):
-    if not waiting:
-        return [
-            "No session needs a decision. The check ended with exit status 0.",
-            "input_choices.tsv records the choices, and index.html shows the "
-            "images of the sessions in it."]
-    needs = "session still needs" if waiting == 1 else "sessions still need"
-    lines = [
-        f"{waiting} {needs} a decision. The check ends with exit status 3 while "
-        "any do.",
-        "1. Open index.html to compare the images.",
-        "2. Edit input_choices.tsv:",
-        "   - To use the default: set reviewed to yes on that session's rows.",
-        "   - To use another image: move the yes in the use column to its row.",
-        "   - To leave a session out: set use to no on all its rows and reviewed "
-        "to yes.",
-        "   - If reviewed says changed, check which image is marked, then set it "
-        "to yes as well.",
-        "   - In a session with no image marked, setting reviewed to yes leaves "
-        "it out.",
-        "3. Run the check again."]
-    if no_usable_image:
-        lines.append("A session with no usable image can be left out, or fix its "
-                     "images and run the check again.")
-    return lines
+def _next_steps(waiting, mistaken, no_usable_image):
+    lines = []
+    if waiting:
+        needs = "session still needs" if waiting == 1 else "sessions still need"
+        lines += [
+            f"{waiting} {needs} a decision. The check ends with exit status 3 "
+            "while any do.",
+            "1. Open index.html to compare the images.",
+            "2. Edit input_choices.tsv:",
+            "   - To use the default: set reviewed to yes on that session's rows.",
+            "   - To use another image: move the yes in the use column to its row.",
+            "   - To leave a session out: set use to no on all its rows and "
+            "reviewed to yes.",
+            "   - If reviewed says changed, check which image is marked, then set "
+            "it to yes as well.",
+            "   - In a session with no image marked, setting reviewed to yes "
+            "leaves it out.",
+            "3. Run the check again."]
+        if no_usable_image:
+            lines.append("A session with no usable image can be left out, or fix "
+                         "its images and run the check again.")
+    if mistaken:
+        lines.append(
+            "Rows of other subjects have mistakes. Run the check without "
+            "--participant-label to see them, correct input_choices.tsv and run "
+            "it again. The check ends with exit status 3 until then.")
+    return lines or [
+        "No session needs a decision. The check ended with exit status 0.",
+        "input_choices.tsv records the choices, and index.html shows the "
+        "images of the sessions in it."]
 
 
 def _summary(reviews, without_anat, table, decisions, subject, messages):
-    """The text of summary.txt, and whether any session waits for the user."""
+    """The text of summary.txt, and whether the user still has something to do."""
     by_key = {(review.subject, review.session): review for review in reviews}
-    kinds, waiting, others = Counter(), [], 0
+    kinds, waiting = Counter(), []
+    others, mistaken = 0, 0  # sessions of subjects not checked this run
     for key, rows in table.items():
         if key not in by_key:
-            others += _waits_by_cells(rows)
+            kind, _ = judge_cells(rows)
+            mistaken += kind == "invalid"
+            others += kind in ("open", "changed", "default")
             continue
         kind = _kind(rows, decisions[key], by_key[key])
         kinds[kind] += 1
@@ -122,6 +123,8 @@ def _summary(reviews, without_anat, table, decisions, subject, messages):
             waiting.append(key)
 
     flags = Counter(flag for review in reviews for flag in review.flags)
+    only_acq = sum("only_acq" in review.flags and not review.needs_decision
+                   for review in reviews)
     not_checked = sum(
         not review.needs_decision
         and any(c.status == "not_downloaded" for c in review.candidates)
@@ -136,8 +139,8 @@ def _summary(reviews, without_anat, table, decisions, subject, messages):
         lines += ["Unclear sessions, by reason (a session can have several "
                   "reasons):", *flagged]
     lines += [
-        "Sessions whose only image has an acq- label (no decision needed): "
-        f"{flags['only_acq']}",
+        "Sessions whose only usable image has an acq- label (no decision needed): "
+        f"{only_acq}",
         "Other sessions with images not downloaded, so voxel size not checked: "
         f"{not_checked}",
         f"Sessions without an anat folder: {len(without_anat)}"
@@ -149,21 +152,22 @@ def _summary(reviews, without_anat, table, decisions, subject, messages):
     if others:
         lines.append("Sessions of other subjects still waiting for a decision: "
                      f"{others}")
+    if mistaken:
+        lines.append("Sessions of other subjects with mistakes in their rows: "
+                     f"{mistaken}")
 
     lines += ["", "What to do next"]
-    total = len(waiting) + others
-    lines += _next_steps(total, any(
+    lines += _next_steps(len(waiting) + others, mistaken, any(
         "no_usable_image" in by_key[key].flags for key in waiting))
 
-    commands = _download_commands(
-        [r for key, r in by_key.items() if r.needs_decision or key in waiting])
+    commands = _download_commands(reviews, decisions, waiting)
     if commands:
         lines += ["", "Some images are not downloaded. Run these in the BIDS "
                   "folder, then run the check again:",
                   *(f"  {command}" for command in commands)]
     if messages:
         lines += ["", "About your earlier choices:", *messages]
-    return "\n".join(lines) + "\n", total > 0
+    return "\n".join(lines) + "\n", bool(waiting or others or mistaken)
 
 
 def run_input_check(args, logger):
@@ -208,6 +212,9 @@ def run_input_check(args, logger):
                      "the check again.")
         return ERROR
 
+    # If something fails from here on, an old summary must not stay: it could
+    # say that nothing is left to decide.
+    (check_dir / "summary.txt").unlink(missing_ok=True)
     backup = write_choices(table_path, table)
     if backup:
         logger.info(f"The previous table was copied to {backup.name}")
