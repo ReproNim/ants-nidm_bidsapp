@@ -129,7 +129,7 @@ def read_choices(path):
     return table
 
 
-def _session_name(subject, session):
+def session_name(subject, session):
     return f"sub-{subject}" + (f" ses-{session}" if session else "")
 
 
@@ -183,7 +183,7 @@ def decide(rows, review):
 
     Only the review's candidates can be chosen. No file is read.
     """
-    session = _session_name(review.subject, review.session)
+    session = session_name(review.subject, review.session)
 
     def invalid(problem):
         return Decision("invalid", None, "default", f"{session}: {problem}")
@@ -281,7 +281,7 @@ def _changed_message(review, old_rows, new_rows, reason):
     else:
         todo = ("To use an image, write yes in its use column and set reviewed "
                 "to yes. To leave the session out, only set reviewed to yes.")
-    return (f"{_session_name(review.subject, review.session)}: {reason} "
+    return (f"{session_name(review.subject, review.session)}: {reason} "
             f"{earlier} {todo}")
 
 
@@ -356,7 +356,7 @@ def merge_choices(reviews, old, *, subject=None, accept_default=False):
     reviewed_keys = {(review.subject, review.session) for review in reviews}
     for key in old:
         if key not in reviewed_keys and key not in table:
-            messages.append(f"{_session_name(*key)}: this session has no anat "
+            messages.append(f"{session_name(*key)}: this session has no anat "
                             "folder any more, so its rows were removed.")
 
     for review in reviews:
@@ -384,7 +384,7 @@ def _table_text(table):
             cells = [row[column] for column in COLUMNS]
             if any("\n" in cell or "\r" in cell for cell in cells):
                 raise ChoicesError(
-                    f"{_session_name(*key)}: a cell has a line break. Remove it.")
+                    f"{session_name(*key)}: a cell has a line break. Remove it.")
             writer.writerow(cells)
     return out.getvalue()
 

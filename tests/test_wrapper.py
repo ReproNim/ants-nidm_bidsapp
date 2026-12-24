@@ -34,6 +34,7 @@ mock_ants.get_mask = mock_image_read
 mock_ants.mask_image = mock_image_read
 
 # Import after mocking
+from src.antspy.inputs import AnatChoice
 from src.antspy.wrapper import ANTsSegmentation
 from src.registration.device import DeviceUnavailable
 
@@ -595,6 +596,33 @@ class TestANTsSegmentation(unittest.TestCase):
         self.assertEqual(sidecar["SpatialReference"], uri)
         self.assertEqual(sidecar["Sources"], [uri])
         mock_tsv.assert_called_once_with(result['segmentation'], "fusion")
+
+    def test_run_subject_uses_the_given_choice(self):
+        """The job's choice is segmented and named in the sidecar, even where
+        the default rule would pick another image."""
+        import json
+        anat = self.bids_dir / "sub-01" / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        for run in (1, 2):
+            (anat / f"sub-01_run-{run}_T1w.nii.gz").write_text("x")
+        second = anat / "sub-01_run-2_T1w.nii.gz"
+        choice = AnatChoice(second, [anat / "sub-01_run-1_T1w.nii.gz"], [])
+        seg = MagicMock()
+        seg.numpy.return_value = np.ones((2, 2, 2))
+        seg.spacing = (1.0, 1.0, 1.0)
+        with patch('ants.image_write'), patch('src.antspy.wrapper.write_dseg_tsv'), \
+             patch('src.antspy.wrapper.choose_anat_input',
+                   side_effect=AssertionError("chose again")), \
+             patch.object(self.segmenter, 'load_image', return_value=MagicMock()) as load, \
+             patch.object(self.segmenter, 'segment_image', return_value={
+                 'segmentation': seg, 'probabilityimages': [],
+                 'BrainExtractionMask': seg}):
+            self.assertTrue(self.segmenter.run_subject("sub-01", choice=choice))
+        load.assert_called_once_with(str(second))
+        self.assertIs(self.segmenter.last_choice, choice)
+        sidecar = self.output_dir / "sub-01" / "anat" / "sub-01_space-orig_dseg.json"
+        self.assertEqual(json.loads(sidecar.read_text())["Sources"],
+                         ["bids:raw:sub-01/anat/sub-01_run-2_T1w.nii.gz"])
 
     def test_run_subject_passes_method_to_save_results(self):
         anat = self.bids_dir / "sub-01" / "anat"

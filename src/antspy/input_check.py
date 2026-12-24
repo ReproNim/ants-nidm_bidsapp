@@ -75,6 +75,8 @@ def _download_commands(reviews, decisions, waiting):
 
 
 def _next_steps(waiting, mistaken, no_usable_image):
+    give_table = ("Give the jobs the table: add --input-choices <path to "
+                  "input_choices.tsv> to their command.")
     lines = []
     if waiting:
         needs = "session still needs" if waiting == 1 else "sessions still need"
@@ -91,7 +93,8 @@ def _next_steps(waiting, mistaken, no_usable_image):
             "it to yes as well.",
             "   - In a session with no image marked, setting reviewed to yes "
             "leaves it out.",
-            "3. Run the check again."]
+            "3. Run the check again.",
+            f"4. {give_table}"]
         if no_usable_image:
             lines.append("A session with no usable image can be left out, or fix "
                          "its images and run the check again.")
@@ -103,7 +106,7 @@ def _next_steps(waiting, mistaken, no_usable_image):
     return lines or [
         "No session needs a decision. The check ended with exit status 0.",
         "input_choices.tsv records the choices, and index.html shows the "
-        "images of the sessions in it."]
+        "images of the sessions in it.", give_table]
 
 
 def _summary(reviews, without_anat, table, decisions, subject, messages):
@@ -124,6 +127,7 @@ def _summary(reviews, without_anat, table, decisions, subject, messages):
 
     flags = Counter(flag for review in reviews for flag in review.flags)
     only_acq = sum("only_acq" in review.flags and not review.needs_decision
+                   and (review.subject, review.session) not in waiting
                    for review in reviews)
     not_checked = sum(
         not review.needs_decision

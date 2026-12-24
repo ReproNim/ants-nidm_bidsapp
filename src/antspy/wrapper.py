@@ -20,7 +20,8 @@ from src.registration import apply_warp, build_label_map, register_to_template, 
 from src.registration.device import resolve_device
 from src.antspy.dseg_table import dseg_tsv_path, write_dseg_tsv
 from src.antspy.inputs import (
-    DEFAULT_MAX_VOXEL_SIZE, bids_relative, choose_anat_input, missing_download_message,
+    DEFAULT_MAX_VOXEL_SIZE, bids_relative, choose_anat_input, log_choice,
+    missing_download_message,
     missing_downloads)
 
 #: Registration scratch for one subject is ~1-2 GB; below this much free
@@ -807,7 +808,7 @@ class ANTsSegmentation:
             if output_dir:
                 self.output_dir = original_output
         
-    def run_subject(self, subject_id, session_label=None, method='fusion'):
+    def run_subject(self, subject_id, session_label=None, method='fusion', choice=None):
         """Run ANTs segmentation for a subject.
         
         Parameters
@@ -818,6 +819,9 @@ class ANTsSegmentation:
             Session label (with "ses-" prefix)
         method : str, optional
             Segmentation method ('quick' or 'fusion')
+        choice : AnatChoice, optional
+            The image to segment, if the caller has chosen it. By default the
+            image is chosen here.
             
         Returns
         -------
@@ -835,10 +839,13 @@ class ANTsSegmentation:
             self.last_failure_reason = None
             self.last_choice = None
             # Find input image (run-/acq- entities allowed; see inputs.py)
-            choice = choose_anat_input(self.bids_dir, bids_subject, bids_session,
-                                       suffix=self.modality,
-                                       max_voxel_size=self.max_voxel_size,
-                                       logger=self.logger)
+            if choice is None:
+                choice = choose_anat_input(self.bids_dir, bids_subject, bids_session,
+                                           suffix=self.modality,
+                                           max_voxel_size=self.max_voxel_size,
+                                           logger=self.logger)
+            else:
+                log_choice(choice, self.modality, self.max_voxel_size, self.logger)
             self.last_choice = choice
             input_file = choice.chosen
             if input_file is None and choice.too_coarse:

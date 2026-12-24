@@ -75,7 +75,7 @@ def _tie_flag(tied_entities):
     return "several_runs" if only_runs_differ else "several_variants"
 
 
-def _odd_dimensions(candidate):
+def has_odd_dimensions(candidate):
     if candidate.extent is None:
         return False
     return (len(candidate.extent) < 3
@@ -118,7 +118,7 @@ def review_session(bids_dir, subject, session=None, suffix="T1w",
     else:
         if "ce" in entities_of[default]:
             flags.add("contrast")
-        if _odd_dimensions(candidates[default]):
+        if has_odd_dimensions(candidates[default]):
             flags.add("odd_dimensions")
     if any(c.status == "unreadable" for c in candidates.values()):
         flags.add("unreadable")

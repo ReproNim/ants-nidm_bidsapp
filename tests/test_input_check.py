@@ -272,7 +272,7 @@ def test_one_subject_check_waits_for_mistakes_of_others(tmp_path, edits):
     assert _check(tmp_path) == 1
 
 
-# One case or more for each rule of _waits_by_cells, in its order.
+# One case or more for each rule of judge_cells.
 @pytest.mark.parametrize("edits, status", [
     ([(1, {"reviewed": "yes"})], 0),
     ([(1, {"reviewed": "yes"}), (2, {"reviewed": "changed"})], 0),
@@ -432,3 +432,29 @@ def test_a_later_failure_leaves_no_old_summary(tmp_path):
 
     assert len(_rows(tmp_path)) == 2
     assert not (_out(tmp_path) / "summary.txt").exists()
+
+
+def test_acq_line_leaves_out_a_changed_session(tmp_path):
+    runs = [_image(tmp_path / "bids", "01", f"acq-mprage_run-{run}") for run in (1, 2)]
+    assert _check(tmp_path) == 3
+    for run in (1, 2):
+        _edit(tmp_path, "01", run, reviewed="yes")
+    runs[1].unlink()
+
+    assert _check(tmp_path) == 3
+
+    assert ("Sessions whose only usable image has an acq- label (no decision "
+            "needed): 0\n") in _summary(tmp_path)
+
+
+def test_summary_says_how_to_give_the_jobs_the_table(tmp_path):
+    option = "--input-choices <path to input_choices.tsv>"
+    _image(tmp_path / "bids", "01")
+    assert _check(tmp_path) == 0
+    assert option in _summary(tmp_path)
+
+    _two_runs(tmp_path / "bids", "02")
+    assert _check(tmp_path) == 3
+    steps = _summary(tmp_path).split("What to do next")[1]
+    assert "3. Run the check again.\n4. " in steps
+    assert option in steps.split("\n4. ")[1]

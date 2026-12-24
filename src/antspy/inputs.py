@@ -152,22 +152,27 @@ def choose_from_ranked(ranked, max_voxel_size=None, downloaded=is_downloaded,
                       tuple(unreadable), tuple(not_downloaded))
 
 
+def log_choice(choice, suffix, max_voxel_size, logger):
+    """Log the image chosen and every one that was skipped."""
+    if choice.chosen is not None:
+        logger.info(f"{suffix} input: {choice.chosen.name}")
+    for path in choice.not_used:
+        logger.info(f"  not used: {path.name}")
+    for path in choice.not_downloaded:
+        logger.warning(f"  not downloaded: {path.name}")
+    for path in choice.unreadable:
+        logger.warning(f"  header unreadable, ranked last: {path.name}")
+    for path, zooms in choice.too_coarse:
+        logger.warning(f"  not used, voxels {zooms} mm exceed {max_voxel_size} mm: {path.name}")
+
+
 def choose_anat_input(bids_dir, subject, session=None, suffix="T1w",
                       max_voxel_size=None, logger=None):
     """Pick the image to segment; see the module docstring for the order."""
     ranked = rank_anat_inputs(bids_dir, subject, session, suffix)
     choice = choose_from_ranked(ranked, max_voxel_size)
     if logger is not None:
-        if choice.chosen is not None:
-            logger.info(f"{suffix} input: {choice.chosen.name}")
-        for path in choice.not_used:
-            logger.info(f"  not used: {path.name}")
-        for path in choice.not_downloaded:
-            logger.warning(f"  not downloaded: {path.name}")
-        for path in choice.unreadable:
-            logger.warning(f"  header unreadable, ranked last: {path.name}")
-        for path, zooms in choice.too_coarse:
-            logger.warning(f"  not used, voxels {zooms} mm exceed {max_voxel_size} mm: {path.name}")
+        log_choice(choice, suffix, max_voxel_size, logger)
     return choice
 
 
