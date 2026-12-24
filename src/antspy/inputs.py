@@ -48,7 +48,32 @@ AnatChoice = namedtuple(
     defaults=((), ()))
 
 
-def _candidates(anat_dir, subject, session, suffix):
+def rank_key(entry):
+    """Sort key of one ``(path, entities)`` entry, smallest first.
+
+    The first two values are the preferences on entities (no ``acq-``, then no
+    other optional entity). Images equal in both are separated only by the run
+    number and the file name.
+    """
+    path, entities = entry
+    others = set(entities) - {"acq", "run"}
+    run = entities.get("run", "0")
+    return ("acq" in entities, bool(others),
+            int(run) if run.isdigit() else float("inf"), path.name)
+
+
+def ranked_anat_entries(bids_dir, subject, session=None, suffix="T1w"):
+    """``(path, entities)`` of every matching image, best first; [] if none.
+
+    ``subject`` and ``session`` are BIDS labels without their ``sub-``/``ses-``
+    prefixes.
+    """
+    anat_dir = Path(bids_dir) / f"sub-{subject}"
+    if session:
+        anat_dir = anat_dir / f"ses-{session}"
+    anat_dir = anat_dir / "anat"
+    if not anat_dir.is_dir():
+        return []
     prefix = f"sub-{subject}" + (f"_ses-{session}" if session else "")
     pattern = re.compile(
         rf"^{re.escape(prefix)}((?:_[a-zA-Z0-9]+-[a-zA-Z0-9]+)*)_{re.escape(suffix)}\.nii(\.gz)?$"
@@ -60,30 +85,12 @@ def _candidates(anat_dir, subject, session, suffix):
             continue
         entities = dict(e.split("-", 1) for e in m.group(1).split("_") if e)
         found.append((path, entities))
-    return found
-
-
-def _rank(item):
-    path, entities = item
-    others = set(entities) - {"acq", "run"}
-    run = entities.get("run", "0")
-    return ("acq" in entities, bool(others),
-            int(run) if run.isdigit() else float("inf"), path.name)
+    return sorted(found, key=rank_key)
 
 
 def rank_anat_inputs(bids_dir, subject, session=None, suffix="T1w"):
-    """Every matching image for one subject/session, best first; [] if none.
-
-    ``subject`` and ``session`` are BIDS labels without their ``sub-``/``ses-``
-    prefixes.
-    """
-    anat_dir = Path(bids_dir) / f"sub-{subject}"
-    if session:
-        anat_dir = anat_dir / f"ses-{session}"
-    anat_dir = anat_dir / "anat"
-    if not anat_dir.is_dir():
-        return []
-    return [path for path, _ in sorted(_candidates(anat_dir, subject, session, suffix), key=_rank)]
+    """The paths of ranked_anat_entries."""
+    return [path for path, _ in ranked_anat_entries(bids_dir, subject, session, suffix)]
 
 
 def is_downloaded(path):
@@ -118,13 +125,17 @@ def voxel_size(path):
     return read_geometry(path)[0]
 
 
-def choose_anat_input(bids_dir, subject, session=None, suffix="T1w",
-                      max_voxel_size=None, logger=None):
-    """Pick the image to segment; see the module docstring for the order."""
-    ranked = rank_anat_inputs(bids_dir, subject, session, suffix)
+def choose_from_ranked(ranked, max_voxel_size=None, downloaded=is_downloaded,
+                       voxel_size=voxel_size):
+    """The AnatChoice for images already ranked best first.
+
+    ``downloaded`` and ``voxel_size`` take a path, so a caller that has already
+    read the files can answer from what it read. ``voxel_size`` raises for a
+    damaged image.
+    """
     fine, unreadable, too_coarse, not_downloaded = [], [], [], []
     for path in ranked:
-        if not is_downloaded(path):
+        if not downloaded(path):
             not_downloaded.append(path)
         elif max_voxel_size is not None:
             try:
@@ -137,18 +148,25 @@ def choose_anat_input(bids_dir, subject, session=None, suffix="T1w",
                 continue
         fine.append(path)
     fine += unreadable
-    choice = AnatChoice(fine[0] if fine else None, fine[1:], too_coarse,
-                        tuple(unreadable), tuple(not_downloaded))
+    return AnatChoice(fine[0] if fine else None, fine[1:], too_coarse,
+                      tuple(unreadable), tuple(not_downloaded))
+
+
+def choose_anat_input(bids_dir, subject, session=None, suffix="T1w",
+                      max_voxel_size=None, logger=None):
+    """Pick the image to segment; see the module docstring for the order."""
+    ranked = rank_anat_inputs(bids_dir, subject, session, suffix)
+    choice = choose_from_ranked(ranked, max_voxel_size)
     if logger is not None:
         if choice.chosen is not None:
             logger.info(f"{suffix} input: {choice.chosen.name}")
         for path in choice.not_used:
             logger.info(f"  not used: {path.name}")
-        for path in not_downloaded:
+        for path in choice.not_downloaded:
             logger.warning(f"  not downloaded: {path.name}")
-        for path in unreadable:
+        for path in choice.unreadable:
             logger.warning(f"  header unreadable, ranked last: {path.name}")
-        for path, zooms in too_coarse:
+        for path, zooms in choice.too_coarse:
             logger.warning(f"  not used, voxels {zooms} mm exceed {max_voxel_size} mm: {path.name}")
     return choice
 
