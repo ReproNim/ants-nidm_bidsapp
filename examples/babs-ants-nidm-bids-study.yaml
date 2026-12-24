@@ -24,6 +24,14 @@ input_datasets:
         origin_url: "${NIDM_ORIGIN}"
         path_in_babs: sourcedata/NIDM
 
+# Optional: give the jobs your choice of input images. Run --check-inputs and
+# edit the table before `babs init`, which copies it into the project (see
+# "Choosing the input image" in the README). Keep the copy under code/.
+# Uncomment these lines and --input-choices below.
+# imported_files:
+#     - original_path: "/path/to/input_choices.tsv"
+#       analysis_path: "code/input_choices.tsv"
+
 bids_app_args:
     $SUBJECT_SELECTION_FLAG: "--participant-label"
     # For a project initialised with processing level "session", uncomment.
@@ -34,6 +42,8 @@ bids_app_args:
     # The BABS-mounted BIDS input is a sparse checkout of one subject, which
     # the pybids validator rejects; the app finds its own T1w.
     --skip-bids-validation: ""
+    # With imported_files above:
+    # --input-choices: "code/input_choices.tsv"
 
 singularity_args:
     # Required: registration runs on the GPU and the app stops with

@@ -106,16 +106,25 @@ atlases and exits non-zero if an entry stops reproducing.
 
 ## Input selection
 
-`inputs.rank_anat_inputs` lists every image of the requested suffix for one
-subject/session, allowing optional entities (`acq-`, `run-`, ...), and orders
-them; `choose_anat_input` takes the first whose voxels are all within
-`--max-voxel-size` (`DEFAULT_MAX_VOXEL_SIZE`, 2 mm) and records the rest,
-too-coarse ones with their voxel sizes. When none qualifies, `run_subject`
-fails and sets `last_failure_reason`, which `run.py` writes to
-`processing_summary.json`. `run_subject` and `run.py` both go through it, so the segmented file and the recorded one cannot differ. The
-order (no `acq-`, then no other entities, then lowest run, then name) is
-documented for users in the README; change both together. The chosen file is
-written to `processing_summary.json` and to the dseg sidecar's `Sources`.
+The modules are in `src/antspy/`.
+
+| Module | What it does |
+|---|---|
+| `inputs.py` | the default rule: `rank_anat_inputs` orders the images of one subject or session (optional entities allowed) and `choose_from_ranked` skips those too coarse (`DEFAULT_MAX_VOXEL_SIZE`, 2 mm) |
+| `input_review.py` | `review_session`: the candidates, the default and the flags |
+| `input_choices.py` | reading, judging (`decide`), merging and writing `input_choices.tsv` |
+| `input_check.py` | the `--check-inputs` command and its summary |
+| `input_page.py` | `index.html` and its pictures |
+| `job_input.py` | what a job does with its session: the image, the warnings or the stop |
+
+The check and the jobs both call `review_session` and `decide`, so they see the
+same default and flags. A job passes its choice to `run_subject`, so the
+segmented file and the recorded one cannot differ. The chosen file is written to
+`processing_summary.json` and to the dseg sidecar's `Sources`.
+
+The rule, the flags, the table edits and the job behavior are described for
+users under "Choosing the input image" in the README. Change the README and the
+code together. The job warnings name that section by its title.
 
 ## Scratch space
 
