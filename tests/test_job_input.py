@@ -181,7 +181,9 @@ def test_earlier_outputs_of_a_session(tmp_path):
     ({2: {"use": "yes"}}, "use is yes on 2 rows"),
     ({1: {"use": "no"}}, "no image is marked"),
     ({1: {"use": "no", "reviewed": "changed"}}, "no image is marked"),
-], ids=["missing_file", "two_images", "unfinished", "changed_without_a_mark"])
+    ({2: {"reviewed": "yes"}}, "reviewed is yes only on"),
+], ids=["missing_file", "two_images", "unfinished", "changed_without_a_mark",
+        "yes_on_another_row"])
 def test_rows_that_stop_the_job(tmp_path, edits, problem):
     _two_runs(tmp_path)
     rows = _rows(tmp_path)

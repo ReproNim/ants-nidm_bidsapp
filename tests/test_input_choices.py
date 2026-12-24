@@ -49,8 +49,8 @@ def _rows(use1="yes", use2="no", reviewed1="no", reviewed2="no"):
                  ("open", None, "default"), id="chosen-image-gone"),
     pytest.param(_rows(use1="no", reviewed2="yes"),
                  ("left_out", None, "user"), id="left-out"),
-    pytest.param(_rows(reviewed2="yes"), ("user", RUN1, "user"), id="reviewed"),
-    pytest.param(_rows(reviewed1="changed", reviewed2="yes"),
+    pytest.param(_rows(reviewed1="yes"), ("user", RUN1, "user"), id="reviewed"),
+    pytest.param(_rows(reviewed1="yes", reviewed2="changed"),
                  ("user", RUN1, "user"), id="yes-before-changed"),
     pytest.param(_rows(use1="no", use2="yes", reviewed1="changed"),
                  ("changed", RUN2, "user"), id="changed"),
@@ -70,6 +70,16 @@ def test_decision(rows, expected):
     pytest.param(_rows(reviewed2="done"), {}, ["'done'", "reviewed", "yes or no"],
                  id="bad-reviewed"),
     pytest.param(_rows(use2="yes"), {}, [RUN1, RUN2, "one row"], id="two-marks"),
+    pytest.param(_rows(reviewed2="yes"), {},
+                 [f"use is yes for {RUN1!r}", f"reviewed is yes only on {RUN2!r}",
+                  f"Move the yes in the use column to {RUN2!r}",
+                  f"set reviewed to yes on the row of {RUN1!r}"],
+                 id="yes-on-another-row-than-the-default"),
+    pytest.param(_rows(use1="no", use2="yes", reviewed1="yes"), {},
+                 [f"use is yes for {RUN2!r}", f"reviewed is yes only on {RUN1!r}"],
+                 id="yes-on-another-row-than-the-moved-mark"),
+    pytest.param(_rows(reviewed1="changed", reviewed2="yes"), {},
+                 [f"reviewed is yes only on {RUN2!r}"], id="yes-beside-changed"),
     pytest.param(_rows(use1="no") + [_row("n/a", use="yes")], {},
                  ["'n/a'", "not an image of this session"], id="unknown-file"),
     pytest.param(_rows(), {"run1": "too_coarse"},
@@ -710,10 +720,12 @@ def test_typo_while_the_default_moves_onto_the_choice():
     assert decide(table[KEY], _now()).kind == "user"
 
 
-MARKED = ("To confirm the marked image, set reviewed to yes. To use another "
-          "image, move the yes in the use column to it and set reviewed to yes.")
+MARKED = ("To confirm the marked image, set reviewed to yes on its row. To use "
+          "another image, move the yes in the use column to it and set reviewed "
+          "to yes on that row.")
 UNMARKED = ("To use an image, write yes in its use column and set reviewed to "
-            "yes. To leave the session out, only set reviewed to yes.")
+            "yes on that row. To leave the session out, only set reviewed to yes "
+            "on the session's rows.")
 
 
 def _changed(old, text):
@@ -730,8 +742,7 @@ def test_following_the_advice_for_a_marked_image(move_to):
     rows, review = _changed(_old(marked=2), MARKED)
     if move_to:
         rows[1]["use"], rows[move_to - 1]["use"] = "no", "yes"
-    for row in rows:
-        row["reviewed"] = "yes"
+    rows[(move_to or 2) - 1]["reviewed"] = "yes"
     decision = decide(rows, review)
     assert (decision.kind, decision.path) == ("user", _name(move_to or 2))
 
@@ -741,7 +752,7 @@ def test_following_the_advice_when_no_image_is_marked(use):
     rows, review = _changed(_old(marked=None, reviewed="yes"), UNMARKED)
     if use:
         rows[use - 1]["use"] = "yes"
-    for row in rows:
+    for row in [rows[use - 1]] if use else rows:
         row["reviewed"] = "yes"
     decision = decide(rows, review)
     assert (decision.kind, decision.path) == (

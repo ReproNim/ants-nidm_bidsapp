@@ -90,9 +90,9 @@ def _next_steps(waiting, mistaken, no_usable_image, absent):
             "   - To leave a session out: set use to no on all its rows and "
             "reviewed to yes.",
             "   - If reviewed says changed, check which image is marked, then set "
-            "it to yes as well.",
-            "   - In a session with no image marked, setting reviewed to yes "
-            "leaves it out."]
+            "reviewed to yes on the marked image's row.",
+            "   - In a session with no image marked, setting reviewed to yes on "
+            "its rows leaves it out."]
         if no_usable_image:
             lines.append("A session with no usable image can be left out, or fix "
                          "its images and run the check again.")

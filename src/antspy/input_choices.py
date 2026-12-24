@@ -186,8 +186,16 @@ def judge_cells(rows):
                            "Keep yes on one row only.")
     if not marked:
         return ("left_out" if "yes" in reviewed else "open"), None
-    if "yes" in reviewed:
+    if marked[0]["reviewed"] == "yes":
         return "user", None
+    others = [repr(row["filename"]) for row in rows if row["reviewed"] == "yes"]
+    if others:
+        name = repr(marked[0]["filename"])
+        return "invalid", (
+            f"use is yes for {name}, but reviewed is yes only on "
+            f"{', '.join(others)}. Move the yes in the use column to "
+            f"{others[0] if len(others) == 1 else 'one of these'}, or set "
+            f"reviewed to yes on the row of {name}.")
     if "changed" in reviewed:
         return "changed", None
     if marked[0]["default"] != "yes":
@@ -298,12 +306,13 @@ def _changed_message(review, old_rows, new_rows, reason):
     else:
         earlier = "No image was chosen before."
     if any(row["use"] == "yes" for row in new_rows):
-        todo = ("To confirm the marked image, set reviewed to yes. To use another "
-                "image, move the yes in the use column to it and set reviewed "
-                "to yes.")
+        todo = ("To confirm the marked image, set reviewed to yes on its row. To "
+                "use another image, move the yes in the use column to it and set "
+                "reviewed to yes on that row.")
     else:
         todo = ("To use an image, write yes in its use column and set reviewed "
-                "to yes. To leave the session out, only set reviewed to yes.")
+                "to yes on that row. To leave the session out, only set reviewed "
+                "to yes on the session's rows.")
     return (f"{session_name(review.subject, review.session)}: {reason} "
             f"{earlier} {todo}")
 

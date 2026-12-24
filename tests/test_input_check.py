@@ -251,8 +251,9 @@ def test_one_subject_still_reports_others_open(tmp_path):
     [(1, {"use": "maybe"})],
     [(1, {"reviewed": "maybe"})],
     [(1, {"reviewed": "yes"}), (2, {"reviewed": "maybe"})],
+    [(2, {"reviewed": "yes"})],
 ], ids=["two_marks", "two_marks_reviewed", "bad_use", "bad_reviewed",
-        "bad_reviewed_beside_yes"])
+        "bad_reviewed_beside_yes", "yes_on_another_row"])
 def test_one_subject_check_waits_for_mistakes_of_others(tmp_path, edits):
     _two_runs(tmp_path / "bids", "01")
     _image(tmp_path / "bids", "02")
@@ -383,6 +384,8 @@ def test_summary_counts_and_datalad_command(tmp_path):
             "no choice yet: 2",
             "2 sessions still need a decision.",
             "set reviewed to yes",
+            "then set reviewed to yes on the marked image's row",
+            "setting reviewed to yes on its rows leaves it out",
             "move the yes in the use column",
             "set use to no on all its rows",
             "input_choices.tsv",
@@ -540,3 +543,15 @@ def test_a_decision_survives_a_time_without_the_folder(tmp_path):
 
     assert _check(tmp_path) == 0
     assert _rows(tmp_path) == before
+
+
+def test_yes_on_another_row_does_not_confirm_the_marked_image(tmp_path, caplog):
+    _two_runs(tmp_path / "bids")
+    assert _check(tmp_path) == 3
+    _edit(tmp_path, "01", 2, reviewed="yes")  # and use was not moved
+    before = _files(_out(tmp_path))
+
+    assert _check(tmp_path) == 1
+
+    assert _files(_out(tmp_path)) == before
+    assert "reviewed is yes only on" in caplog.text

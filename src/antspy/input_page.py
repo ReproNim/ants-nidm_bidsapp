@@ -45,7 +45,7 @@ img {{ display: block; max-width: 100%; }}
 <li>To use another image: move the yes in the use column to its row.</li>
 <li>To leave a session out: set use to no on all its rows and reviewed to yes.</li>
 </ul>
-<p>If reviewed says changed, set it to yes as well.</p>
+<p>If reviewed says changed, check which image is marked, then set reviewed to yes on the marked image&#x27;s row.</p>
 {sessions}
 </body>
 </html>

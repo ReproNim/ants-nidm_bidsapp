@@ -100,7 +100,7 @@ def resolve_job_input(review, rows, bids_dir):
         return job(problem=(
             f"{session}: the choices table is unfinished for this session, no "
             "image is marked. Write yes in the use column of one row, or leave "
-            "the session out by setting reviewed to yes."))
+            "the session out by setting reviewed to yes on its rows."))
     if kind == "left_out":
         return job(warnings=unlisted_warnings, left_out=True)
 

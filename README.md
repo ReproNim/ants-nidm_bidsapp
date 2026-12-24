@@ -364,12 +364,16 @@ image the job will segment. For each session that needs a decision:
 | use another image | move the `yes` in `use` to that image's row |
 | leave the session out | set `use` to `no` on all its rows and `reviewed` to `yes` |
 
+With an image marked, `reviewed` = `yes` counts only on that image's row. A
+`yes` on other rows only is a mistake: move the `yes` in `use`, or set
+`reviewed` to `yes` on the marked image's row.
+
 In a session with no image marked (a damaged default is not marked), setting
-`reviewed` to `yes` leaves the session out.
+`reviewed` to `yes` on its rows leaves the session out.
 
 If `reviewed` says `changed`, images were added or removed, or the default
 changed, since an earlier check. Make sure the right image is marked, then set
-`reviewed` to `yes` as well.
+`reviewed` to `yes` on that image's row.
 
 Write ids with `sub-` and `ses-`, as the check writes them. Spreadsheet
 programs drop leading zeros from an id such as `0051456`. The check and the jobs
