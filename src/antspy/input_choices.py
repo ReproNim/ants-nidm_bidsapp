@@ -133,12 +133,12 @@ def _session_name(subject, session):
     return f"sub-{subject}" + (f" ses-{session}" if session else "")
 
 
-def _clean_name(filename):
+def clean_name(filename):
     """The filename cell without a leading "./" and the like."""
     return PurePosixPath(filename).as_posix()
 
 
-def _candidates_by_name(review):
+def candidates_by_name(review):
     """The session's candidates by their path relative to the BIDS folder."""
     # sub-*/[ses-*/]anat/<file>
     depth = 4 if review.session else 3
@@ -176,8 +176,8 @@ def decide(rows, review):
         return Decision("open", None, "default")
 
     value = marked[0]["filename"]
-    name = _clean_name(value)
-    candidate = _candidates_by_name(review).get(name)
+    name = clean_name(value)
+    candidate = candidates_by_name(review).get(name)
     if candidate is None:
         return invalid(f"use is yes for {value!r}, which is not an image of this "
                        "session. Move the yes to one of this session's images.")
@@ -203,7 +203,7 @@ def decide(rows, review):
 
 def _files(review):
     """The files a session's rows are about: its images, or "n/a" if none."""
-    return _candidates_by_name(review) or {"n/a": None}
+    return candidates_by_name(review) or {"n/a": None}
 
 
 def _fresh_rows(review):
@@ -246,8 +246,8 @@ def _untouched(rows, review):
     if marks == [row["default"] == "yes" for row in rows]:
         return True
     # The check marks nothing when the default image is damaged.
-    candidates = _candidates_by_name(review)
-    damaged = (candidates.get(_clean_name(row["filename"])) for row in defaults)
+    candidates = candidates_by_name(review)
+    damaged = (candidates.get(clean_name(row["filename"])) for row in defaults)
     return not any(marks) and any(
         c is not None and c.status == "unreadable" for c in damaged)
 
@@ -281,7 +281,7 @@ def _merge_session(rows, review):
 
     known, unknown, file_gone = {}, [], False
     for row in rows:
-        name = _clean_name(row["filename"])
+        name = clean_name(row["filename"])
         if name in fresh:
             known.setdefault(name, []).append(dict(row))
         elif _written_by_check(row):
@@ -301,7 +301,7 @@ def _merge_session(rows, review):
     reason = None
     if any(_written_by_check(row) for row in rows):
         words = {row["reviewed"] for row in rows}
-        old_default = {_clean_name(r["filename"]) for r in rows if r["default"] == "yes"}
+        old_default = {clean_name(r["filename"]) for r in rows if r["default"] == "yes"}
         new_default = {n for n, r in fresh.items() if r["default"] == "yes"}
         if file_gone or set(known) != set(fresh):
             reason = "the list of images changed."
@@ -313,7 +313,7 @@ def _merge_session(rows, review):
             reason = "the default image changed."
 
     for row in new_rows:
-        now = fresh.get(_clean_name(row["filename"]))
+        now = fresh.get(clean_name(row["filename"]))
         # Invalid rows stay as typed, so a hand-added row is left alone there.
         if now and (_written_by_check(row) or before != "invalid"):
             row.update(voxel_size_mm=now["voxel_size_mm"], flag=now["flag"])

@@ -4,6 +4,7 @@ It is one local HTML file with a folder of pictures next to it: the middle
 sagittal, coronal and axial slice of each image. It has no scripts and loads
 nothing from elsewhere.
 """
+import logging
 import os
 import re
 import uuid
@@ -12,12 +13,14 @@ from html import escape
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from .inputs import bids_relative
+from .input_choices import candidates_by_name, clean_name
 
 _HEIGHT = 256  # px, the tallest slice
 _MAX_WIDTH = 1024  # px, the widest slice, in case a header gives odd voxel sizes
 _GAP = 4  # px between slices
 _THREADS = 4
+
+logger = logging.getLogger("ants-nidm")
 
 _PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -42,6 +45,7 @@ img {{ display: block; max-width: 100%; }}
 <li>To use another image: move the yes in the use column to its row.</li>
 <li>To leave a session out: set use to no on all its rows and reviewed to yes.</li>
 </ul>
+<p>If reviewed says changed, set it to yes as well.</p>
 {sessions}
 </body>
 </html>
@@ -120,8 +124,10 @@ def draw_slices(image_path, png_path):
     _write(Path(png_path), lambda path: picture.save(path, format="PNG"))
 
 
-def _picture_name(filename):
-    return f"{PurePosixPath(filename).name}.png"
+def _picture_path(pictures_dir, name):
+    """``name`` is the image's path in the BIDS folder. It must be a candidate's
+    or have passed _names_session_image, so it stays inside ``pictures_dir``."""
+    return pictures_dir / f"{name}.png"
 
 
 def _names_session_image(filename, subject, session):
@@ -132,38 +138,51 @@ def _names_session_image(filename, subject, session):
         re.escape(folder + prefix) + r"[a-zA-Z0-9_-]+\.nii(\.gz)?", filename) is not None
 
 
-def _draw_all(images, pictures_dir):
-    """Draw ``{filename: path}``. Returns ``{filename: why it failed}``."""
+def _without_folders(text, folders):
+    """``text`` with no absolute path: what is under ``folders`` is made relative
+    to them, and any other path keeps only its last part."""
+    for folder in folders:
+        for form in (os.path.abspath(folder), os.path.realpath(folder)):
+            text = text.replace(form + os.sep, "")
+    return re.sub(r"""(?<![\w.~-])/(?:[^/\s'"]+/)*(?=[^/\s'"])""", "", text)
+
+
+def _draw_all(images, pictures_dir, folders):
+    """Draw ``{name: path}``. Returns ``{name: why it failed}``."""
     def draw(item):
-        filename, path = item
+        name, path = item
         try:
-            draw_slices(path, pictures_dir / _picture_name(filename))
+            draw_slices(path, _picture_path(pictures_dir, name))
         except Exception as error:
-            return filename, str(error).replace(str(path), path.name)
-        return filename, None
+            logger.warning(f"could not draw {name}: {type(error).__name__}: {error}")
+            # An OSError's own text names the file it failed on.
+            text = getattr(error, "strerror", None) or str(error)
+            return name, _without_folders(text, folders) or type(error).__name__
+        return name, None
 
     with ThreadPoolExecutor(max_workers=_THREADS) as pool:
         return {name: why for name, why in pool.map(draw, images.items()) if why}
 
 
-def _remove_outdated(reviewed, failed, pictures_dir):
-    """Remove the pictures of reviewed images that can no longer be drawn.
+def _remove_outdated(reviewed, failed, pictures, pictures_dir):
+    """Remove the pictures of reviewed images that this run did not draw from
+    the current files: all of them without ``pictures``.
 
     A later run that does not review the session would show them as current.
     """
     for candidates in reviewed.values():
         for name, candidate in candidates.items():
-            if candidate.status == "ok" and name not in failed:
+            if pictures and candidate.status == "ok" and name not in failed:
                 continue
-            path = pictures_dir / _picture_name(name)
+            path = _picture_path(pictures_dir, name)
             if os.path.isfile(path):
                 path.unlink()
 
 
-def _img(filename):
-    name = _picture_name(filename)
-    return (f'<img src="pictures/{quote(name)}" '
-            f'alt="{escape("Slices of " + PurePosixPath(filename).name)}">')
+def _img(name):
+    link = "/".join(quote(part) for part in PurePosixPath(f"{name}.png").parts)
+    return (f'<img src="pictures/{link}" '
+            f'alt="{escape("Slices of " + PurePosixPath(name).name)}">')
 
 
 def _figure(row, picture):
@@ -182,19 +201,17 @@ def write_page(out_dir, table, reviews, *, bids_dir, pictures=True, subject=None
     ``table`` is as merge_choices returns it, and ``reviews`` are the
     SessionReviews of this run: of every subject, or of ``subject`` only.
     Sessions not reviewed keep the pictures an earlier run drew. Those of
-    reviewed images that can no longer be drawn are removed.
+    reviewed images that this run did not draw are removed.
     """
     out_dir = Path(out_dir)
     pictures_dir = out_dir / "pictures"
 
-    # {session key: {filename as the table has it: Candidate}}
-    reviewed = {
-        (review.subject, review.session):
-            {bids_relative(c.path, bids_dir): c for c in review.candidates}
-        for review in reviews if subject is None or review.subject == subject}
+    # {session key: {path in the BIDS folder: Candidate}}, as decide names them
+    reviewed = {(review.subject, review.session): candidates_by_name(review)
+                for review in reviews if subject is None or review.subject == subject}
 
-    # (session key, row, filename without a leading "./" and the like)
-    rows = [(key, row, PurePosixPath(row["filename"]).as_posix())
+    # (session key, row, the name decide would look up)
+    rows = [(key, row, clean_name(row["filename"]))
             for key, session_rows in table.items() for row in session_rows]
 
     failed = {}
@@ -204,8 +221,8 @@ def write_page(out_dir, table, reviews, *, bids_dir, pictures=True, subject=None
             candidate = reviewed.get(key, {}).get(name)
             if candidate is not None and candidate.status == "ok":
                 images[name] = candidate.path
-        failed = _draw_all(images, pictures_dir)
-    _remove_outdated(reviewed, failed, pictures_dir)
+        failed = _draw_all(images, pictures_dir, (bids_dir, out_dir))
+    _remove_outdated(reviewed, failed, pictures, pictures_dir)
 
     def picture(key, name):
         """What a row shows as its picture, as HTML."""
@@ -218,7 +235,7 @@ def write_page(out_dir, table, reviews, *, bids_dir, pictures=True, subject=None
             elif not pictures:
                 why = "skipped (--no-pictures)"
             # os.path: a name too long for the disk is just not there.
-            elif os.path.isfile(pictures_dir / _picture_name(name)):
+            elif os.path.isfile(_picture_path(pictures_dir, name)):
                 return _img(name)
             else:
                 why = "no picture; run the check for this subject"

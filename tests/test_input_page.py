@@ -56,7 +56,8 @@ def _figures(page):
 
 
 def _pictures(tmp_path):
-    return sorted(p.name for p in (tmp_path / "out" / "pictures").glob("*"))
+    folder = tmp_path / "out" / "pictures"
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
 
 
 def _pixels(path):
@@ -77,15 +78,15 @@ def test_page_shows_every_candidate_and_marks_the_default(tmp_path):
     for figure, run, default in ((first, 1, "yes"), (second, 2, "no")):
         name = f"sub-01_run-{run}_T1w.nii.gz"
         assert f"sub-01/anat/{name}" in figure
-        assert f'src="pictures/{name}.png"' in figure
+        assert f'src="pictures/sub-01/anat/{name}.png"' in figure
         assert "Voxel size (mm): 1 x 1 x 1" in figure
         assert "Flag: several_runs" in figure
         assert f"Default: {default}" in figure
         assert f"Use: {default}" in figure
         assert "Reviewed: no" in figure
     assert "<h2>sub-01</h2>" in page
-    assert _pictures(tmp_path) == ["sub-01_run-1_T1w.nii.gz.png",
-                                   "sub-01_run-2_T1w.nii.gz.png"]
+    assert _pictures(tmp_path) == ["sub-01/anat/sub-01_run-1_T1w.nii.gz.png",
+                                   "sub-01/anat/sub-01_run-2_T1w.nii.gz.png"]
     order = [page.index(text) for text in (
         "These pictures show participants&#x27; faces and brains. Treat this folder "
         "like the raw data and do not publish it.",
@@ -94,6 +95,7 @@ def test_page_shows_every_candidate_and_marks_the_default(tmp_path):
         "The default is the first image by the naming rule. It is not a quality "
         "judgment.",
         "To use the default", "To use another image", "To leave a session out",
+        "If reviewed says changed, set it to yes as well.",
         "<h2>")]
     assert order == sorted(order)
 
@@ -105,8 +107,8 @@ def test_nii_and_nii_gz_get_their_own_pictures(tmp_path):
 
     _page(tmp_path, table, reviews)
 
-    assert _pictures(tmp_path) == ["sub-01_run-1_T1w.nii.gz.png",
-                                   "sub-01_run-1_T1w.nii.png"]
+    assert _pictures(tmp_path) == ["sub-01/anat/sub-01_run-1_T1w.nii.gz.png",
+                                   "sub-01/anat/sub-01_run-1_T1w.nii.png"]
 
 
 def test_names_are_escaped(tmp_path, monkeypatch):
@@ -152,7 +154,7 @@ def test_one_bad_image_does_not_stop_the_page(tmp_path):
     page = _page(tmp_path, table, reviews)
 
     good, bad = _figures(page)
-    assert 'src="pictures/sub-01_run-1_T1w.nii.png"' in good
+    assert 'src="pictures/sub-01/anat/sub-01_run-1_T1w.nii.png"' in good
     assert "could not be drawn: " in bad
     assert "<img" not in bad  # the picture of the earlier run is out of date
     assert str(tmp_path) not in bad
@@ -212,7 +214,7 @@ def test_subject_limit_keeps_other_pictures(tmp_path):
     _two_runs(bids, "02")
     reviews, table = _reviews_and_table(bids, "01", "02")
     _page(tmp_path, table, reviews)
-    other = tmp_path / "out" / "pictures" / "sub-02_run-1_T1w.nii.gz.png"
+    other = tmp_path / "out" / "pictures" / "sub-02/anat/sub-02_run-1_T1w.nii.gz.png"
     before = other.stat().st_mtime_ns
 
     page = _page(tmp_path, table, reviews[:1], subject="01")
@@ -343,8 +345,11 @@ def test_out_of_date_pictures_are_removed(tmp_path, pictures):
     del table["01", None][1]
     _page(tmp_path, table, reviews, subject="01", pictures=pictures)
 
-    kept = ["notes.png", f"{fourth.name}.png",
-            "sub-02_run-1_T1w.nii.gz.png", "sub-02_run-2_T1w.nii.gz.png"]
+    # Without pictures, the unchanged fourth image was not checked either.
+    drawn = [f"sub-01/anat/{fourth.name}.png"] if pictures else []
+    kept = ["notes.png", *drawn,
+            "sub-02/anat/sub-02_run-1_T1w.nii.gz.png",
+            "sub-02/anat/sub-02_run-2_T1w.nii.gz.png"]
     assert _pictures(tmp_path) == sorted(kept)
 
     reviews, table = _reviews_and_table(bids, "01", "02")
@@ -364,7 +369,7 @@ def test_picture_of_an_image_that_now_fails_to_draw_is_removed(tmp_path):
     reviews, table = _reviews_and_table(bids)
     _page(tmp_path, table, reviews)
 
-    assert _pictures(tmp_path) == ["sub-01_run-1_T1w.nii.png"]
+    assert _pictures(tmp_path) == ["sub-01/anat/sub-01_run-1_T1w.nii.png"]
 
 
 def test_small_bright_block_is_not_drawn_black(tmp_path):
@@ -378,3 +383,84 @@ def test_small_bright_block_is_not_drawn_black(tmp_path):
     pixels = _pixels(tmp_path / "a.png")
     assert pixels.max() == 255
     assert pixels.min() == 0
+
+
+def test_misplaced_file_does_not_share_a_picture(tmp_path):
+    bids = tmp_path / "bids"
+    name = "sub-01_ses-2_T1w.nii.gz"
+    misplaced = _save(bids / "sub-01" / "anat" / name)
+    session = _save(bids / "sub-01" / "ses-2" / "anat" / name, _array()[::-1].copy())
+    reviews = [review_session(bids, "01"), review_session(bids, "01", "2")]
+    table = merge_choices(reviews, {})[0]
+
+    first, second = _figures(_page(tmp_path, table, reviews))
+
+    for figure, source, link in (
+            (first, misplaced, f"pictures/sub-01/anat/{name}.png"),
+            (second, session, f"pictures/sub-01/ses-2/anat/{name}.png")):
+        assert f'src="{link}"' in figure
+        draw_slices(source, tmp_path / "expected.png")
+        assert (tmp_path / "out" / link).read_bytes() == (tmp_path / "expected.png").read_bytes()
+
+
+def test_no_pictures_removes_the_reviewed_sessions_pictures(tmp_path):
+    bids = tmp_path / "bids"
+    _two_runs(bids, "01")
+    _two_runs(bids, "02")
+    reviews, table = _reviews_and_table(bids, "01", "02")
+    _page(tmp_path, table, reviews)
+
+    _page(tmp_path, table, reviews[:1], subject="01", pictures=False)
+
+    assert _pictures(tmp_path) == ["sub-02/anat/sub-02_run-1_T1w.nii.gz.png",
+                                   "sub-02/anat/sub-02_run-2_T1w.nii.gz.png"]
+
+
+def _raising(make_error):
+    def fail(image_path, png_path):
+        raise make_error(image_path, png_path)
+    return fail
+
+
+FAILURES = {
+    "no_text": (lambda image, png: MemoryError(), "MemoryError"),
+    "write_error": (lambda image, png: OSError(28, "No space left on device",
+                                               str(png.parent / ".0.tmp")),
+                    "No space left on device"),
+    "path_in_text": (lambda image, png: RuntimeError(
+        f"cannot write {png.parent}/.0.tmp from {image}, see /somewhere/else/log"),
+        "cannot write pictures/sub-01/anat/.0.tmp from sub-01/anat/"),
+}
+
+
+@pytest.mark.parametrize("make_error, shown", FAILURES.values(), ids=FAILURES.keys())
+def test_drawing_failure_is_logged_and_shows_no_folder(
+        tmp_path, monkeypatch, caplog, make_error, shown):
+    _two_runs(tmp_path / "bids")
+    reviews, table = _reviews_and_table(tmp_path / "bids")
+    monkeypatch.setattr(input_page, "draw_slices", _raising(make_error))
+
+    with caplog.at_level("WARNING", logger="ants-nidm"):
+        page = _page(tmp_path, table, reviews)
+
+    assert f"could not be drawn: {shown}" in _figures(page)[0]
+    assert str(tmp_path) not in page
+    assert "/somewhere" not in page
+    messages = [r.getMessage() for r in caplog.records
+                if r.name == "ants-nidm" and r.levelname == "WARNING"]
+    assert len(messages) == 2
+    assert any("sub-01/anat/sub-01_run-1_T1w.nii.gz" in m
+               and type(make_error(Path("a"), Path("b"))).__name__ in m
+               for m in messages)
+
+
+def test_folder_that_cannot_hold_pictures_does_not_stop_the_page(tmp_path):
+    _two_runs(tmp_path / "bids")
+    reviews, table = _reviews_and_table(tmp_path / "bids")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "pictures").write_bytes(b"in the way")
+
+    page = _page(tmp_path, table, reviews)
+
+    assert page.count("could not be drawn: ") == 2
+    assert str(tmp_path) not in page
