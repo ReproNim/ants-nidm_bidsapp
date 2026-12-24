@@ -421,13 +421,24 @@ def _damaged_default_rows():
     return rows
 
 
+def test_rows_only_accepted_in_bulk_are_removed_with_their_session():
+    table, messages = merge_choices([], _old(reviewed="bulk"))
+    assert table == {}
+    assert len(messages) == 1
+    assert "sub-01 ses-1" in messages[0] and "removed" in messages[0]
+
+
 def test_untouched_damaged_rows_of_a_session_that_is_gone_are_removed():
     assert merge_choices([], _damaged_default_rows())[0] == {}
 
 
 @pytest.mark.parametrize("old", [
     pytest.param(_old(reviewed="yes"), id="reviewed"),
-    pytest.param(_old(reviewed="bulk"), id="bulk"),
+    pytest.param(_old(marked=2, reviewed="bulk"), id="bulk-then-moved-use"),
+    pytest.param(_old(marked=None, reviewed="bulk"), id="bulk-then-unmarked"),
+    pytest.param({KEY: [_row(_name(1), "yes", "yes", "yes"),
+                        _row(_name(2), "no", "no", "bulk")]},
+                 id="bulk-then-confirmed"),
     pytest.param(_old(reviewed="changed"), id="changed"),
     pytest.param(_old(marked=2), id="moved-use"),
     pytest.param(_old(marked=None), id="unmarked"),
@@ -745,6 +756,19 @@ def test_following_the_advice_for_a_marked_image(move_to):
     rows[(move_to or 2) - 1]["reviewed"] = "yes"
     decision = decide(rows, review)
     assert (decision.kind, decision.path) == ("user", _name(move_to or 2))
+
+
+def test_following_the_advice_again_after_confirming():
+    """Confirm a changed session, then use another image twice, each time as
+    the advice says, with no check in between."""
+    rows, review = _changed(_old(marked=2), MARKED)
+    rows[1]["reviewed"] = "yes"
+    for run in (1, 3):
+        for row in rows:
+            row["use"] = "no"
+        rows[run - 1].update(use="yes", reviewed="yes")
+        decision = decide(rows, review)
+        assert (decision.kind, decision.path) == ("user", _name(run))
 
 
 @pytest.mark.parametrize("use", [None, 3])

@@ -361,7 +361,7 @@ image the job will segment. For each session that needs a decision:
 | To | Edit |
 |---|---|
 | accept the default | set `reviewed` to `yes` on the session's rows |
-| use another image | move the `yes` in `use` to that image's row |
+| use another image | move the `yes` in `use` to that image's row and set `reviewed` to `yes` on that row |
 | leave the session out | set `use` to `no` on all its rows and `reviewed` to `yes` |
 
 With an image marked, `reviewed` = `yes` counts only on that image's row. A
@@ -380,8 +380,9 @@ programs drop leading zeros from an id such as `0051456`. The check and the jobs
 stop at a row whose `filename` path is not in the folder of its `participant_id` and
 `session_id`, and name the line. If a row you edited or added belongs to no
 session of the dataset, the check keeps it, names the session and exits with
-status 3 until you correct or delete the row. Rows nobody edited are removed
-when their session is gone.
+status 3 until you correct or delete the rows, or restore the session's folder.
+Rows nobody edited, or only accepted in bulk, are removed when their session is
+gone.
 
 For example, this accepts the default for `sub-01`, uses run 2 for `sub-02`
 and leaves `sub-03` out (only some columns are shown):
@@ -429,9 +430,13 @@ kept elsewhere must be mounted in the container.
 **Under BABS,** finish the check and your choices before `babs init`, because
 BABS copies the table into the project once, at that step. Later edits to the
 original do not reach the jobs. To change the table later, edit the project's
-copy, `code/input_choices.tsv`, then run `babs sync-code /path/to/project`; only
-jobs that start afterwards use the new table. Run the check on your BIDS dataset
-as above, and add this to the
+copy, `code/input_choices.tsv`, check it, then run
+`babs sync-code /path/to/project`; only jobs that start afterwards use the new
+table. To check it, copy it to `<output_dir>/input_check/input_choices.tsv`,
+which is the table the check reads, run the check without `--participant-label`
+until it exits with status 0, and copy the checked table back to
+`code/input_choices.tsv`. Run the check on your BIDS dataset as above, and add
+this to the
 [BABS configuration](examples/babs-ants-nidm-bids-study.yaml):
 
 ```yaml

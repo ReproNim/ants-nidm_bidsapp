@@ -86,7 +86,8 @@ def _next_steps(waiting, mistaken, no_usable_image, absent):
             "1. Open index.html to compare the images.",
             "2. Edit input_choices.tsv:",
             "   - To use the default: set reviewed to yes on that session's rows.",
-            "   - To use another image: move the yes in the use column to its row.",
+            "   - To use another image: move the yes in the use column to its row "
+            "and set reviewed to yes on that row.",
             "   - To leave a session out: set use to no on all its rows and "
             "reviewed to yes.",
             "   - If reviewed says changed, check which image is marked, then set "
@@ -105,8 +106,9 @@ def _next_steps(waiting, mistaken, no_usable_image, absent):
     if absent:
         lines.append(
             "Some rows match no session of the dataset. Correct or delete the "
-            f"rows of {', '.join(absent)} in input_choices.tsv, then run the check "
-            "again. The check ends with exit status 3 until then.")
+            f"rows of {', '.join(absent)} in input_choices.tsv, or restore the "
+            "session's folder, then run the check again. The check ends with exit "
+            "status 3 until then.")
     return lines or [
         "No session needs a decision. The check ended with exit status 0.",
         "input_choices.tsv records the choices, and index.html shows the "

@@ -386,7 +386,8 @@ def test_summary_counts_and_datalad_command(tmp_path):
             "set reviewed to yes",
             "then set reviewed to yes on the marked image's row",
             "setting reviewed to yes on its rows leaves it out",
-            "move the yes in the use column",
+            "move the yes in the use column to its row and set reviewed to yes on "
+            "that row",
             "set use to no on all its rows",
             "input_choices.tsv",
             "index.html",
@@ -504,7 +505,8 @@ def test_rows_that_match_no_session_wait(tmp_path):
     summary = _summary(tmp_path)
     assert ("Sessions in the table that match no session of the dataset: 1 "
             "(sub-51456)\n") in summary
-    assert "Correct or delete the rows of sub-51456" in summary
+    assert ("Correct or delete the rows of sub-51456 in input_choices.tsv, or "
+            "restore the session's folder") in summary
     assert "still needs a decision" not in summary
     assert "No session needs a decision" not in summary
     page = (_out(tmp_path) / "index.html").read_text()
@@ -606,3 +608,18 @@ def test_one_subject_check_ignores_untouched_rows_of_a_missing_session(tmp_path)
 
     assert _check(tmp_path) == 0
     assert _rows(tmp_path) == []
+
+
+def test_one_subject_check_ignores_bulk_rows_of_a_missing_session(tmp_path):
+    _two_runs(tmp_path / "bids", "01")
+    _image(tmp_path / "bids", "02")
+    assert _check(tmp_path, "--accept-default-inputs") == 0
+    before = _rows(tmp_path)
+    (tmp_path / "bids" / "sub-01").rename(tmp_path / "away")
+
+    assert _check(tmp_path, "--participant-label", "02") == 0
+    assert _rows(tmp_path) == before
+
+    assert _check(tmp_path) == 0
+    assert _rows(tmp_path) == []
+    assert "so its rows were removed" in _summary(tmp_path)

@@ -271,11 +271,14 @@ def _written_by_check(row):
 def _untouched(rows, review):
     """Whether the rows are still as the check writes them.
 
-    ``review`` is None for a session the dataset does not have.
+    ``review`` is None for a session the dataset does not have. Rows of such a
+    session that were only accepted in bulk count too: nobody chose them one by
+    one.
     """
+    unedited = ("no", "", "n/a") if review else ("no", "", "n/a", "bulk")
     for row in rows:
         if (not _written_by_check(row) or row["use"] not in ("yes", "no", "", "n/a")
-                or row["reviewed"] not in ("no", "", "n/a")):
+                or row["reviewed"] not in unedited):
             return False
     defaults = [row for row in rows if row["default"] == "yes"]
     # Without a default row, the default's row may have been deleted by hand.
@@ -286,7 +289,8 @@ def _untouched(rows, review):
     if marks == [row["default"] == "yes" for row in rows]:
         return True
     # The check marks nothing when the default image is damaged.
-    if any(marks):
+    # Bulk only goes on a marked session, so without a mark the user removed it.
+    if any(marks) or any(row["reviewed"] == "bulk" for row in rows):
         return False
     if review is None:
         return any("unreadable" in row["flag"] for row in defaults)
@@ -386,7 +390,8 @@ def merge_choices(reviews, old, *, subject=None, accept_default=False):
     and ``old`` is the previous table as read_choices returns it. With
     ``accept_default``, sessions nobody has decided on are marked "bulk".
     Rows of a session that was not found are removed if nobody has edited
-    them, and kept as typed otherwise. No file is read or written.
+    them or they were only accepted in bulk, and kept as typed otherwise. No
+    file is read or written.
     """
     table = {key: [dict(row) for row in rows] for key, rows in old.items()
              if subject is not None and key[0] != subject}

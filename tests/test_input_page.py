@@ -94,7 +94,10 @@ def test_page_shows_every_candidate_and_marks_the_default(tmp_path):
         "place, not exactly the same.",
         "The default is the first image by the naming rule. It is not a quality "
         "judgment.",
-        "To use the default", "To use another image", "To leave a session out",
+        "To use the default",
+        "To use another image: move the yes in the use column to its row and set "
+        "reviewed to yes on that row.",
+        "To leave a session out",
         "If reviewed says changed, check which image is marked, then set reviewed "
         "to yes on the marked image&#x27;s row.",
         "<h2>")]

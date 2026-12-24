@@ -42,7 +42,7 @@ img {{ display: block; max-width: 100%; }}
 <p>Make your choices in input_choices.tsv:</p>
 <ul>
 <li>To use the default: set reviewed to yes on that session&#x27;s rows.</li>
-<li>To use another image: move the yes in the use column to its row.</li>
+<li>To use another image: move the yes in the use column to its row and set reviewed to yes on that row.</li>
 <li>To leave a session out: set use to no on all its rows and reviewed to yes.</li>
 </ul>
 <p>If reviewed says changed, check which image is marked, then set reviewed to yes on the marked image&#x27;s row.</p>
