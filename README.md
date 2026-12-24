@@ -416,8 +416,10 @@ kept elsewhere must be mounted in the container.
 
 **Under BABS,** finish the check and your choices before `babs init`, because
 BABS copies the table into the project once, at that step. Later edits to the
-original do not reach the jobs. Run the check on your BIDS dataset as above, and
-add this to the
+original do not reach the jobs. To change the table later, edit the project's
+copy, `code/input_choices.tsv`, then run `babs sync-code /path/to/project`; only
+jobs that start afterwards use the new table. Run the check on your BIDS dataset
+as above, and add this to the
 [BABS configuration](examples/babs-ants-nidm-bids-study.yaml):
 
 ```yaml
