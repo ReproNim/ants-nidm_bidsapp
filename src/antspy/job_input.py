@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Optional
 
 from .input_choices import candidates_by_name, clean_name, decide, session_name
-from .input_review import has_odd_dimensions
 from .inputs import AnatChoice, bids_relative
 
 _NOBODY_CHOSE = ", and no choice was given."
@@ -26,38 +25,37 @@ class JobInput:
     warnings: list  # sentences for input_warnings.txt
     left_out: bool = False
     problem: Optional[str] = None  # why the job cannot segment
+    stale_default: bool = False  # the table's default is no longer the default
 
 
 def _choice(review, marked, decided_by):
-    """The AnatChoice with the ``marked`` path, or with the default if None."""
-    by_status = {status: [c for c in review.candidates if c.status == status]
-                 for status in ("too_coarse", "unreadable", "not_downloaded")}
-    # Damaged images rank after the others, as in choose_from_ranked.
-    usable = [c.path for c in review.candidates if c.status in ("ok", "not_downloaded")]
-    usable += [c.path for c in by_status["unreadable"]]
-    chosen = marked or review.default
-    not_downloaded = [c.path for c in by_status["not_downloaded"]]
+    """The review's AnatChoice, or the same with the ``marked`` image chosen."""
+    choice = review.choice
+    if marked is None:
+        return choice
+    not_downloaded = choice.not_downloaded
     # An image the table names is the only one this job needs to have.
-    if marked and (decided_by == "user" or marked != review.default):
-        not_downloaded = [p for p in not_downloaded if p == marked]
-    return AnatChoice(
-        chosen, [p for p in usable if p != chosen],
-        [(c.path, c.voxel_size) for c in by_status["too_coarse"]],
-        tuple(c.path for c in by_status["unreadable"]), tuple(not_downloaded))
+    if decided_by == "user" or marked != review.default:
+        not_downloaded = tuple(p for p in not_downloaded if p == marked)
+    return choice._replace(
+        chosen=marked,
+        not_used=[p for p in (choice.chosen, *choice.not_used) if p != marked],
+        not_downloaded=not_downloaded)
 
 
-def _flag_causes(review, used, bids_dir):
-    """One phrase for each flag that says why ``used`` may not be the best."""
+def _flag_causes(review, bids_dir):
+    """One phrase for each flag that says why the default may not be the best."""
     causes = []
     if "several_runs" in review.flags:
         causes.append(f"{len(review.tied)} T1w images differ only in their run number")
     if "several_variants" in review.flags:
         causes.append(f"{len(review.tied)} T1w images rank the same, and only the "
                       "run number or file name separates them")
-    if "contrast" in review.flags and "_ce-" in used.path.name:
+    if "contrast" in review.flags:
         causes.append("the image used has a contrast agent label (ce-)")
-    if "odd_dimensions" in review.flags and has_odd_dimensions(used):
-        size = " x ".join(f"{v:g}" for v in used.extent)
+    if "odd_dimensions" in review.flags:
+        (default,) = [c for c in review.candidates if c.path == review.default]
+        size = " x ".join(f"{v:g}" for v in default.extent)
         causes.append(f"the image used measures {size} mm, outside 100 to 400 mm")
     if "unreadable" in review.flags:
         names = ", ".join(bids_relative(c.path, bids_dir) for c in review.candidates
@@ -75,8 +73,22 @@ def resolve_job_input(review, rows, bids_dir):
     session = session_name(review.subject, review.session)
     by_name = candidates_by_name(review)
     decision = decide(rows, review) if rows else None
+    # With no image that could be marked, unmarked rows ask for nothing: the
+    # job goes on as without a table, and fails where it would without one.
+    if (decision and decision.kind == "open"
+            and not any(c.status in ("ok", "not_downloaded") for c in review.candidates)):
+        rows = decision = None
     kind = decision.kind if decision else "default"
     decided_by = decision.decided_by if decision else "default"
+
+    unlisted_warnings = []
+    if rows:
+        listed = {clean_name(row["filename"]) for row in rows}
+        unlisted = ", ".join(name for name in by_name if name not in listed)
+        if unlisted:
+            unlisted_warnings.append(
+                "The folder holds images the choices table does not list: "
+                f"{unlisted}. Run --check-inputs again.")
 
     def job(marked=None, warnings=(), **outcome):
         return JobInput(_choice(review, marked, decided_by), decided_by,
@@ -90,25 +102,22 @@ def resolve_job_input(review, rows, bids_dir):
             "image is marked. Write yes in the use column of one row, or leave "
             "the session out by setting reviewed to yes."))
     if kind == "left_out":
-        return job(left_out=True)
+        return job(warnings=unlisted_warnings, left_out=True)
 
     marked = by_name[decision.path].path if decision and decision.path else None
-    used = next((c for c in review.candidates
-                 if c.path == (marked or review.default)), None)
-    warnings = []
+    stale = (decided_by != "user" and marked is not None
+             and marked != review.default)
+    ending = _BULK if decided_by == "bulk" else _NOBODY_CHOSE
     if kind == "changed":
-        warnings.append("this session changed after the choice in the table was "
-                        "made, and the choice was not confirmed.")
-    elif decided_by != "user" and used:
-        ending = _BULK if decided_by == "bulk" else _NOBODY_CHOSE
-        warnings += [cause + ending for cause in _flag_causes(review, used, bids_dir)]
-    if rows:
-        listed = {clean_name(row["filename"]) for row in rows}
-        unlisted = ", ".join(name for name in by_name if name not in listed)
-        if unlisted:
-            warnings.append("The folder holds images the choices table does not "
-                            f"list: {unlisted}. Run --check-inputs again.")
-    return job(marked, warnings)
+        warnings = ["this session changed after the choice in the table was "
+                    "made, and the choice was not confirmed."]
+    elif stale:
+        warnings = ["this session changed after the choices table was made" + ending]
+    elif decided_by != "user":
+        warnings = [cause + ending for cause in _flag_causes(review, bids_dir)]
+    else:
+        warnings = []
+    return job(marked, warnings + unlisted_warnings, stale_default=stale)
 
 
 def _run_number(path):
@@ -146,7 +155,8 @@ def warning_text(label, job_input, bids_dir):
     else:
         lowest = ("several_runs" in job_input.flags
                   and all(_run_order(used) <= _run_order(p) for p in others))
-        why = "default, lowest run" if lowest else "default"
+        why = ("the default in the choices table" if job_input.stale_default
+               else "default, lowest run" if lowest else "default")
         lines.append(f"Used {names[used]} ({why}). This is not a quality judgment.")
     if others:
         lines.append(f"Not used: {', '.join(names[p] for p in others)}.")

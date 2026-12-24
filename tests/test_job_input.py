@@ -366,3 +366,70 @@ def test_warning_text_when_one_run_has_no_number(tmp_path):
 
     assert ("Used sub-01/anat/sub-01_T1w.nii.gz (default, lowest run)."
             in text)
+
+
+# Sessions where no image can be marked, with the rows the check writes.
+
+@pytest.mark.parametrize("make", [
+    lambda bids: [_image(bids, f"run-{run}", voxel=4.0) for run in (1, 2)],
+    lambda bids: (bids / "sub-01" / "anat").mkdir(parents=True),
+    lambda bids: [_image(bids, f"run-{run}").write_bytes(b"not a nifti" * 100)
+                  for run in (1, 2)],
+], ids=["too_coarse", "no_image", "damaged"])
+def test_rows_with_nothing_to_mark_are_as_no_table(tmp_path, make):
+    make(tmp_path)
+    rows = _rows(tmp_path)
+    assert rows and all(row["use"] == "no" for row in rows)
+
+    job = _resolve(tmp_path, rows)
+
+    assert job.problem is None and not job.left_out
+    assert job == _resolve(tmp_path)
+
+
+def test_a_session_with_nothing_to_mark_can_be_left_out(tmp_path):
+    _image(tmp_path, voxel=4.0)
+    rows = _rows(tmp_path)
+    rows[0]["reviewed"] = "yes"
+
+    job = _resolve(tmp_path, rows)
+
+    assert job.left_out and job.problem is None
+
+
+@pytest.mark.parametrize("accept, decided_by, ending", [
+    (False, "default", ", and no choice was given."),
+    (True, "bulk", ". The default was accepted for the whole dataset at once."),
+])
+def test_a_table_default_that_is_no_longer_the_default(tmp_path, accept,
+                                                       decided_by, ending):
+    _image(tmp_path, "run-2")
+    _image(tmp_path, "run-3")
+    rows = _rows(tmp_path, accept_default=accept)
+    _image(tmp_path, "ce-gad_run-1", side=60)  # ranks after both
+    _image(tmp_path, "run-1")  # the new default
+
+    job = _resolve(tmp_path, rows)
+
+    assert (_used(job), job.decided_by) == ("sub-01_run-2_T1w.nii.gz", decided_by)
+    assert job.warnings[0] == (
+        "this session changed after the choices table was made" + ending)
+    assert len(job.warnings) == 2  # and the unlisted images
+    assert job.warnings[1].startswith("The folder holds images")
+    text = warning_text("sub-01", job, tmp_path)
+    assert ("(the default in the choices table). This is not a quality "
+            "judgment.\n") in text
+
+
+def test_left_out_session_names_unlisted_images(tmp_path):
+    _two_runs(tmp_path)
+    rows = _rows(tmp_path)
+    _set(rows, 1, use="no", reviewed="yes")
+    _image(tmp_path, "run-3")
+
+    job = _resolve(tmp_path, rows)
+
+    assert job.left_out
+    assert job.warnings == [
+        "The folder holds images the choices table does not list: "
+        "sub-01/anat/sub-01_run-3_T1w.nii.gz. Run --check-inputs again."]

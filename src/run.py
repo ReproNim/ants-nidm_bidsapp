@@ -468,6 +468,8 @@ def apply_input_choice(args, derivatives_dir, bids_subject, bids_session, logger
                 logger.error(f"  {path.relative_to(derivatives_dir).as_posix()}")
             return job_input, 1
         logger.info(f"{label} is left out in the choices table; not segmenting it")
+        for warning in job_input.warnings:
+            logger.warning(f"{label}: {warning}")
     else:
         logger.error(f"Not segmenting {label}: {job_input.problem}")
 
@@ -478,6 +480,29 @@ def apply_input_choice(args, derivatives_dir, bids_subject, bids_session, logger
         nidm_written=False, failure_reason=job_input.problem,
         input_choice=input_choice_entry(job_input), skipped=job_input.left_out)
     return job_input, 0 if job_input.left_out else 1
+
+
+def finish_job(logger, args, job_input, segmented, derivatives_dir, bids_subject,
+               bids_session, **outcome):
+    """Write processing_summary.json and, after a segmentation, the warning file.
+
+    ``job_input`` is None with --skip-ants. ``outcome`` is passed on to
+    save_processing_summary.
+    """
+    subject_dir = subject_output_dir(derivatives_dir, bids_subject, bids_session)
+    # Read before the summary is replaced: with --skip-ants the earlier run's
+    # entry is kept, and so is its warning file.
+    input_choice = (input_choice_entry(job_input) if job_input
+                    else read_recorded_input_choice(subject_dir))
+    save_processing_summary(
+        logger=logger, subject_dir=subject_dir, bids_subject=bids_subject,
+        bids_session=bids_session, app_version=APP_VERSION,
+        bids_dir=args.bids_dir, input_choice=input_choice, **outcome)
+    # The file says which image was used, so none is written if none was.
+    if job_input and segmented:
+        save_input_warnings(
+            logger, subject_dir, session_name(bids_subject, bids_session),
+            job_input, args.bids_dir)
 
 
 def save_processing_summary(logger, subject_dir, bids_subject, bids_session,
@@ -1041,6 +1066,7 @@ def process_participant(args, logger):
 
     success = True
     table_failure = None
+    segmented = False
     
     # Run ANTs segmentation (unless skipped)
     if args.skip_ants:
@@ -1055,8 +1081,9 @@ def process_participant(args, logger):
             success = False
     else:
         # Run segmentation
-        if segmenter.run_subject(participant_label, None, method=args.method,
-                                 choice=job_input.choice):
+        segmented = segmenter.run_subject(participant_label, None, method=args.method,
+                                          choice=job_input.choice)
+        if segmented:
             logger.info(f"Segmentation completed for subject {participant_label}")
         else:
             success = False
@@ -1084,29 +1111,15 @@ def process_participant(args, logger):
             version_info=version_info,
         )
     
-    subject_dir = subject_output_dir(derivatives_dir, bids_subject, bids_session)
-    # Read before the summary is replaced: with --skip-ants the earlier run's
-    # entry is kept, and so is its warning file.
-    input_choice = (input_choice_entry(job_input) if job_input
-                    else read_recorded_input_choice(subject_dir))
-    save_processing_summary(
-        logger=logger,
-        subject_dir=subject_dir,
-        bids_subject=bids_subject,
-        bids_session=bids_session,
-        app_version=APP_VERSION,
+    finish_job(
+        logger, args, job_input, segmented, derivatives_dir, bids_subject,
+        bids_session,
         succeeded=success,
         nidm_written=(not args.skip_nidm) and success,
-        bids_dir=args.bids_dir,
         anat_choice=anat_choice,
         failure_reason=_failure_reason(segmenter) or table_failure,
         version_info=version_info,
-        input_choice=input_choice,
     )
-    if job_input:
-        save_input_warnings(
-            logger, subject_dir, session_name(bids_subject, bids_session),
-            job_input, args.bids_dir)
 
     logger.info(f"Participant level analysis complete. Processing {'succeeded' if success else 'failed'}")
 
@@ -1183,6 +1196,7 @@ def process_session(args, logger):
 
     success = True
     table_failure = None
+    segmented = False
     
     # Run ANTs segmentation (unless skipped)
     if args.skip_ants:
@@ -1197,8 +1211,10 @@ def process_session(args, logger):
             success = False
     else:
         # Run segmentation
-        if segmenter.run_subject(participant_label, session_label, method=args.method,
-                                 choice=job_input.choice):
+        segmented = segmenter.run_subject(
+            participant_label, session_label, method=args.method,
+            choice=job_input.choice)
+        if segmented:
             logger.info(f"Segmentation completed for session {session_label}")
         else:
             success = False
@@ -1226,29 +1242,15 @@ def process_session(args, logger):
             version_info=version_info,
         )
     
-    subject_dir = subject_output_dir(derivatives_dir, bids_subject, bids_session)
-    # Read before the summary is replaced: with --skip-ants the earlier run's
-    # entry is kept, and so is its warning file.
-    input_choice = (input_choice_entry(job_input) if job_input
-                    else read_recorded_input_choice(subject_dir))
-    save_processing_summary(
-        logger=logger,
-        subject_dir=subject_dir,
-        bids_subject=bids_subject,
-        bids_session=bids_session,
-        app_version=APP_VERSION,
+    finish_job(
+        logger, args, job_input, segmented, derivatives_dir, bids_subject,
+        bids_session,
         succeeded=success,
         nidm_written=(not args.skip_nidm) and success,
-        bids_dir=args.bids_dir,
         anat_choice=anat_choice,
         failure_reason=_failure_reason(segmenter) or table_failure,
         version_info=version_info,
-        input_choice=input_choice,
     )
-    if job_input:
-        save_input_warnings(
-            logger, subject_dir, session_name(bids_subject, bids_session),
-            job_input, args.bids_dir)
 
     logger.info(f"Session level analysis complete. Processing {'succeeded' if success else 'failed'}")
 

@@ -13,8 +13,8 @@ from typing import Optional
 from natsort import natsorted
 
 from .inputs import (
-    DEFAULT_MAX_VOXEL_SIZE, choose_from_ranked, is_downloaded, rank_key,
-    ranked_anat_entries, read_geometry)
+    DEFAULT_MAX_VOXEL_SIZE, AnatChoice, choose_from_ranked, is_downloaded,
+    rank_key, ranked_anat_entries, read_geometry)
 
 FLAGS = ("several_runs", "several_variants", "contrast", "odd_dimensions",
          "unreadable", "no_usable_image", "only_acq")
@@ -47,6 +47,7 @@ class SessionReview:
     default: Optional[Path]
     tied: tuple  # usable Paths ranked equal to the default, including it
     flags: tuple  # codes, in the order of FLAGS
+    choice: Optional[AnatChoice] = None  # choose_anat_input's result
 
     @property
     def needs_decision(self):
@@ -75,7 +76,7 @@ def _tie_flag(tied_entities):
     return "several_runs" if only_runs_differ else "several_variants"
 
 
-def has_odd_dimensions(candidate):
+def _odd_dimensions(candidate):
     if candidate.extent is None:
         return False
     return (len(candidate.extent) < 3
@@ -97,10 +98,11 @@ def review_session(bids_dir, subject, session=None, suffix="T1w",
             raise ValueError(f"unreadable header: {path.name}")
         return candidates[path].voxel_size
 
-    default = choose_from_ranked(
+    choice = choose_from_ranked(
         list(candidates), max_voxel_size,
         downloaded=lambda path: candidates[path].status != "not_downloaded",
-        voxel_size=voxel_size).chosen
+        voxel_size=voxel_size)
+    default = choice.chosen
 
     usable = [(path, entities) for path, entities in entries
               if candidates[path].status in _USABLE]
@@ -118,7 +120,7 @@ def review_session(bids_dir, subject, session=None, suffix="T1w",
     else:
         if "ce" in entities_of[default]:
             flags.add("contrast")
-        if has_odd_dimensions(candidates[default]):
+        if _odd_dimensions(candidates[default]):
             flags.add("odd_dimensions")
     if any(c.status == "unreadable" for c in candidates.values()):
         flags.add("unreadable")
@@ -127,7 +129,8 @@ def review_session(bids_dir, subject, session=None, suffix="T1w",
 
     return SessionReview(
         subject, session, tuple(candidates.values()), default,
-        tuple(path for path, _ in tied), tuple(f for f in FLAGS if f in flags))
+        tuple(path for path, _ in tied), tuple(f for f in FLAGS if f in flags),
+        choice)
 
 
 def _labelled_folders(parent, prefix):

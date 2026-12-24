@@ -458,3 +458,13 @@ def test_summary_says_how_to_give_the_jobs_the_table(tmp_path):
     steps = _summary(tmp_path).split("What to do next")[1]
     assert "3. Run the check again.\n4. " in steps
     assert option in steps.split("\n4. ")[1]
+
+
+def test_the_note_on_unusable_images_comes_before_running_again(tmp_path):
+    _image(tmp_path / "bids", "01", voxel=4.0)
+
+    assert _check(tmp_path) == 3
+
+    steps = _summary(tmp_path).split("What to do next")[1]
+    note = steps.index("A session with no usable image")
+    assert steps.index("2. Edit") < note < steps.index("3. Run the check again.")

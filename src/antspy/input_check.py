@@ -92,12 +92,11 @@ def _next_steps(waiting, mistaken, no_usable_image):
             "   - If reviewed says changed, check which image is marked, then set "
             "it to yes as well.",
             "   - In a session with no image marked, setting reviewed to yes "
-            "leaves it out.",
-            "3. Run the check again.",
-            f"4. {give_table}"]
+            "leaves it out."]
         if no_usable_image:
             lines.append("A session with no usable image can be left out, or fix "
                          "its images and run the check again.")
+        lines += ["3. Run the check again.", f"4. {give_table}"]
     if mistaken:
         lines.append(
             "Rows of other subjects have mistakes. Run the check without "
