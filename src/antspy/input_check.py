@@ -194,6 +194,13 @@ def run_input_check(args, logger):
     if subject is not None:
         subject = subject.removeprefix("sub-")
 
+    # git-annex leaves a link without content for a file that is not downloaded.
+    # It is not a missing table: a new one would replace the choices in it.
+    if table_path.is_symlink() and not table_path.exists():
+        logger.error(f"{table_path} is a link without content. Run datalad get on "
+                     "it, then run the check again. Nothing was written.")
+        return ERROR
+
     try:
         old = read_choices(table_path) if table_path.exists() else {}
     except ChoicesError as error:

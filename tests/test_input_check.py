@@ -555,3 +555,17 @@ def test_yes_on_another_row_does_not_confirm_the_marked_image(tmp_path, caplog):
 
     assert _files(_out(tmp_path)) == before
     assert "reviewed is yes only on" in caplog.text
+
+
+@pytest.mark.parametrize("options", [(), ("--accept-default-inputs",)])
+def test_table_that_is_a_link_without_content_is_left_alone(tmp_path, caplog, options):
+    _two_runs(tmp_path / "bids")
+    _table(tmp_path).parent.mkdir(parents=True)
+    _table(tmp_path).symlink_to("no-such-object")
+
+    assert _check(tmp_path, *options) == 1
+
+    assert _table(tmp_path).is_symlink()
+    assert os.readlink(_table(tmp_path)) == "no-such-object"
+    assert os.listdir(_out(tmp_path)) == ["input_choices.tsv"]
+    assert "datalad get" in caplog.text
