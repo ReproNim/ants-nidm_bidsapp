@@ -321,8 +321,18 @@ apptainer run -B /path/to/bids:/bids:ro -B /path/to/output:/out \
   ants-nidm_bidsapp.sif /bids /out participant --check-inputs
 ```
 
-With Docker, use `docker run` with the same two folders as `-v` and without
-`--gpus`. Add `--participant-label` to check one subject. If your jobs will use
+With Docker, leave out `--gpus`. `-u` makes you the owner of the files, so you
+can edit the table:
+
+```bash
+mkdir -p /path/to/output
+docker run --rm -u "$(id -u):$(id -g)" \
+  -v /path/to/bids:/bids:ro -v /path/to/output:/out \
+  ants-nidm_bidsapp:latest /bids /out participant --check-inputs
+```
+
+Add `--participant-label` to check one subject. The check does not take
+`--session-label`; it covers every session. If your jobs will use
 `--max-voxel-size` or `--modality`, give the check the same values.
 
 The exit status says what is next:
@@ -337,8 +347,8 @@ The exit status says what is next:
 **2. Look.** The check writes to `/path/to/output/input_check/`:
 
 - `summary.txt`: counts and what to do next (also printed);
-- `index.html`: the images of each flagged session side by side;
-- `input_choices.tsv`: one row per image of each flagged session.
+- `index.html`: the images of each session that needs a decision, side by side;
+- `input_choices.tsv`: one row per image of each session that needs a decision.
 
 The pictures show participants' faces and brains. **Treat `input_check/` like
 the raw data and do not publish it.** Drawing pictures of large images needs
@@ -346,7 +356,7 @@ memory, because four images are read at a time. `--no-pictures` skips them.
 
 **3. Edit `input_choices.tsv`** in a text editor or spreadsheet program, and keep
 it tab-separated. `default` marks the image the rule picks. `use` marks the
-image the job will segment. For each flagged session:
+image the job will segment. For each session that needs a decision:
 
 | To | Edit |
 |---|---|
@@ -378,11 +388,17 @@ To accept all open defaults at once, run the check with
 `--accept-default-inputs`. The table then says `bulk`, and jobs for these
 sessions still warn.
 
-To decide about a session that was not flagged, for example to leave out a bad
-scan, add a row for it with all the columns. Fill in `participant_id`,
-`session_id` (`n/a` without session folders), `filename` (the path from the BIDS
-folder), `use` and `reviewed`, and leave the others empty. The check fills in
-the rest.
+To decide about a session that has no rows, for example because of a bad scan,
+add one row with all the columns. Fill in `participant_id`, `session_id` (`n/a`
+without session folders), `filename` (the path from the BIDS folder), `use` and
+`reviewed`, and leave the other cells empty:
+
+| To | `filename` | `use` | `reviewed` |
+|---|---|---|---|
+| leave the session out | any image of the session | `no` | `yes` |
+| use another image | the image to use | `yes` | `yes` |
+
+The check adds the session's other images and fills in the empty cells.
 
 **4. Run the check again** until it exits with status 0. It keeps your choices.
 It copies the previous table to a backup with the date and time in its name.
@@ -395,12 +411,13 @@ Columns you add, such as notes, are not kept in the table, only in that backup.
   --input-choices /path/to/output/input_check/input_choices.tsv
 ```
 
-Add `--session-label` for a dataset with sessions. A table kept elsewhere must
-be mounted in the container.
+For a dataset with sessions, add `--session-label` to the job command. A table
+kept elsewhere must be mounted in the container.
 
 **Under BABS,** finish the check and your choices before `babs init`, because
-BABS copies the table into the project then. Run the check on your BIDS dataset
-as above, and add this to the
+BABS copies the table into the project once, at that step. Later edits to the
+original do not reach the jobs. Run the check on your BIDS dataset as above, and
+add this to the
 [BABS configuration](examples/babs-ants-nidm-bids-study.yaml):
 
 ```yaml
@@ -429,8 +446,9 @@ Keep the copy under `code/`: a job checks out only the project's `code/` and
 | is left out, but outputs of an earlier run are there | fails and changes nothing |
 | has no image marked and is not reviewed, or has a mistake in its rows | fails before segmentation |
 
-A job also warns when the folder holds an image the table does not list, or when
-a default you did not review is no longer the default. A session where no image
+For a session that has rows in the table, a job also warns when the folder holds
+an image the table does not list, or when a default you did not review is no
+longer the default. A session where no image
 can be used runs as it would without a table and fails, unless you leave it out.
 
 A left-out session's folder holds `processing_summary.json` but no `nidm.ttl`,
@@ -449,17 +467,26 @@ find /path/to/output -name input_warnings.txt
 
 `processing_summary.json` also has an `input_choice` entry, with or without a
 warning: `decided_by` (`default`, `user` or `bulk`), `flags` and `warnings`. The
-summary also names the chosen file (`input_file`), the others
-(`inputs_not_used`, `inputs_too_coarse` with voxel sizes) and, when a run fails,
-the reason (`failure_reason`). The segmentation's sidecar names the file in
-`Sources`.
+summary also names the chosen file (`input_file`) and the others
+(`inputs_not_used`, `inputs_too_coarse` with voxel sizes). When a job cannot
+segment the image or write its label table, the summary gives the reason
+(`failure_reason`). A failed NIDM conversion records no reason there. The
+segmentation's sidecar names the file in `Sources`.
 
 #### Data not downloaded
 
 In a DataLad dataset, a file may be only a link until you run `datalad get`.
-For flagged sessions, the check lists the `datalad get` commands for the images
-it still needs in `summary.txt`. A job whose chosen image is not downloaded
-fails and names the command. It does not use another image instead.
+The check lists `datalad get` commands in `summary.txt`, for sessions that have
+rows in the table:
+
+- a session that still needs a decision: all its images that are not downloaded;
+- a session with an image chosen: that image, if it is not downloaded.
+
+After `datalad get`, run the check again. Once the headers can be read, the
+flags and the default can change.
+
+A job whose chosen image is not downloaded fails and names the command. It does
+not use another image instead.
 
 ### NIDM input
 
