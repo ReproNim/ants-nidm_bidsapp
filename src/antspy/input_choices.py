@@ -295,6 +295,11 @@ def _untouched(rows, review):
     return any(c is not None and c.status == "unreadable" for c in damaged)
 
 
+def removed_when_gone(rows):
+    """Whether a check removes these rows once their session is gone."""
+    return _untouched(rows, None)
+
+
 def _changed_message(review, old_rows, new_rows, reason):
     marked = [row["filename"] for row in old_rows if row["use"] == "yes"]
     if marked:
@@ -390,7 +395,7 @@ def merge_choices(reviews, old, *, subject=None, accept_default=False):
     for key, rows in old.items():
         if key in reviewed_keys or key in table:
             continue
-        if _untouched(rows, None):
+        if removed_when_gone(rows):
             messages.append(f"{session_name(*key)}: this session has no anat "
                             "folder any more, so its rows were removed.")
         else:

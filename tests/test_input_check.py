@@ -511,10 +511,10 @@ def test_rows_that_match_no_session_wait(tmp_path):
     assert "no session of the dataset matches this row" in page
     assert "run the check for this subject" not in page
     assert _rows(tmp_path) == before
-    # Another subject's check leaves the row and says nothing about it.
-    assert _check(tmp_path, "--participant-label", "02") == 0
+    # Another subject's check keeps the row and names it too.
+    assert _check(tmp_path, "--participant-label", "02") == 3
     assert _rows(tmp_path) == before
-    assert "match no session" not in _summary(tmp_path)
+    assert "(sub-51456)" in _summary(tmp_path)
 
 
 def test_one_subject_check_waits_for_its_own_unmatched_rows(tmp_path):
@@ -569,3 +569,40 @@ def test_table_that_is_a_link_without_content_is_left_alone(tmp_path, caplog, op
     assert os.readlink(_table(tmp_path)) == "no-such-object"
     assert os.listdir(_out(tmp_path)) == ["input_choices.tsv"]
     assert "datalad get" in caplog.text
+
+
+@pytest.mark.parametrize("participant, session, filename, name", [
+    ("sub-012", "n/a", "sub-012/anat/sub-012_T1w.nii.gz", "sub-012"),
+    ("1", "n/a", "n/a", "sub-1"),
+    ("1", "n/a", "", "sub-1"),
+    ("sub-01", "ses-1", "", "sub-01 ses-1"),
+], ids=["id_and_filename", "filename_n/a", "filename_blank", "session"])
+def test_one_subject_check_names_rows_of_others_that_match_no_session(
+        tmp_path, participant, session, filename, name):
+    _image(tmp_path / "bids", "01")
+    _image(tmp_path / "bids", "02")
+    assert _check(tmp_path) == 0
+    _add_row(tmp_path, participant, session, filename, "", "", "", "no", "yes")
+
+    for options in (("--participant-label", "02"), ()):
+        assert _check(tmp_path, *options) == 3
+        summary = _summary(tmp_path)
+        assert ("Sessions in the table that match no session of the dataset: 1 "
+                f"({name})\n") in summary
+        assert "Sessions of other subjects" not in summary
+
+
+def test_one_subject_check_ignores_untouched_rows_of_a_missing_session(tmp_path):
+    _two_runs(tmp_path / "bids", "01")
+    _image(tmp_path / "bids", "02")
+    assert _check(tmp_path) == 3
+    before = _rows(tmp_path)
+    (tmp_path / "bids" / "sub-01").rename(tmp_path / "away")
+
+    assert _check(tmp_path, "--participant-label", "02") == 0
+    assert _rows(tmp_path) == before
+    assert "match no session" not in _summary(tmp_path)
+    assert "still waiting" not in _summary(tmp_path)
+
+    assert _check(tmp_path) == 0
+    assert _rows(tmp_path) == []

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .input_choices import (
     ChoicesError, candidates_by_name, decide, judge_cells, merge_choices, read_choices,
-    session_name, write_choices)
+    removed_when_gone, session_name, write_choices)
 from .input_page import write_page
 from .input_review import BLOCKING, review_dataset
 
@@ -113,16 +113,29 @@ def _next_steps(waiting, mistaken, no_usable_image, absent):
         "images of the sessions in it.", give_table]
 
 
-def _summary(reviews, without_anat, table, decisions, subject, messages):
+def _has_anat(bids_dir, subject, session):
+    """Whether the dataset has this session, without reading any image."""
+    folder = bids_dir / f"sub-{subject}"
+    if session:
+        folder /= f"ses-{session}"
+    return (folder / "anat").is_dir()
+
+
+def _summary(bids_dir, reviews, without_anat, table, decisions, subject, messages):
     """The text of summary.txt, and whether the user still has something to do."""
     by_key = {(review.subject, review.session): review for review in reviews}
     kinds, waiting = Counter(), []
     others, mistaken = 0, 0  # sessions of subjects not checked this run
-    absent = []  # sessions of the table that a checked subject does not have
+    absent = []  # sessions of the table that the dataset does not have
     for key, rows in table.items():
         if key not in by_key:
             if subject is None or key[0] == subject:
                 absent.append(session_name(*key))
+                continue
+            if not _has_anat(bids_dir, *key):
+                # A full check removes the other rows of a missing session.
+                if not removed_when_gone(rows):
+                    absent.append(session_name(*key))
                 continue
             kind, _ = judge_cells(rows)
             mistaken += kind == "invalid"
@@ -243,7 +256,7 @@ def run_input_check(args, logger):
     write_page(check_dir, table, reviews, bids_dir=bids_dir,
                pictures=not args.no_pictures, subject=subject)
     summary, waiting = _summary(
-        reviews, without_anat, table, decisions, subject, messages)
+        bids_dir, reviews, without_anat, table, decisions, subject, messages)
     (check_dir / "summary.txt").write_text(summary, encoding="utf-8")
     print(summary, end="", flush=True)
     logger.info(f"The table, page and summary are in {check_dir}")
