@@ -2189,6 +2189,22 @@ class TestJobInputChoices(unittest.TestCase):
                 self._job(*options)
             self.assertEqual(stop.exception.code, 2)
 
+    def test_a_row_whose_ids_do_not_fit_its_file_stops_the_job(self):
+        self._image("run-1", "01")
+        padded = "sub-01/ses-01/anat/sub-01_ses-01_run-1_T1w.nii.gz"
+        for participant, session, filename in (
+                ("1", "ses-01", padded), ("sub-01", "", padded),
+                ("sub-01", "n/a", padded), ("sub-01", "1", padded),
+                ("sub-02", "n/a", "sub-03/anat/sub-03_T1w.nii.gz")):
+            self.table.write_text(
+                "participant_id\tsession_id\tfilename\tvoxel_size_mm\tflag\t"
+                "default\tuse\treviewed\n"
+                f"{participant}\t{session}\t{filename}\t\t\t\tno\tyes\n")
+            with self.subTest(participant=participant, session=session), \
+                    self.assertRaises(SystemExit) as stop:
+                self._job("--input-choices", self.table, session="01")
+            self.assertEqual(stop.exception.code, 2)
+
     def test_skip_ants_keeps_the_recorded_input_choice(self):
         self._image()
         existing = self.temp_dir / "existing"

@@ -93,7 +93,9 @@ def read_choices(path):
 
     Keys are ``(subject, session)`` labels without prefixes; session is None for
     ``n/a``. Each row is a dict of the COLUMNS. Blank cells stay blank, and
-    words that are not allowed are kept for decide to report.
+    words that are not allowed are kept for decide to report. A filename that
+    is not in the folder of its row's ids makes the table unusable, because it
+    cannot be said which session the row means.
     """
     try:
         text = Path(path).read_bytes().decode("utf-8-sig")
@@ -108,7 +110,7 @@ def read_choices(path):
         raise ChoicesError("the file is empty.")
     _check_header(header, line)
 
-    table = {}
+    table, misplaced = {}, []
     for line, cells in rows:
         if len(cells) != len(header):
             raise ChoicesError(
@@ -125,7 +127,22 @@ def read_choices(path):
             session = _label(row["session_id"], "ses", "session_id", line)
         row["session_id"] = f"ses-{session}" if session else "n/a"
 
+        if row["filename"].lower() not in ("", "n/a"):
+            folder = [f"sub-{subject}", *([f"ses-{session}"] if session else []),
+                      "anat"]
+            if list(PurePosixPath(row["filename"]).parts[:-1]) != folder:
+                misplaced.append(
+                    f"line {line}: filename {row['filename']!r} is not in "
+                    f"{'/'.join(folder)}/, the folder for participant_id "
+                    f"{values['participant_id']!r} and session_id "
+                    f"{values['session_id']!r}.")
+
         table.setdefault((subject, session), []).append(row)
+    if misplaced:
+        raise ChoicesError(" ".join([
+            *misplaced,
+            "Write the ids with sub- and ses-, as in the folder names. "
+            "Spreadsheet programs drop leading zeros from ids such as 0051456."]))
     return table
 
 
@@ -244,7 +261,10 @@ def _written_by_check(row):
 
 
 def _untouched(rows, review):
-    """Whether the rows are still as the check writes them."""
+    """Whether the rows are still as the check writes them.
+
+    ``review`` is None for a session the dataset does not have.
+    """
     for row in rows:
         if (not _written_by_check(row) or row["use"] not in ("yes", "no", "", "n/a")
                 or row["reviewed"] not in ("no", "", "n/a")):
@@ -258,10 +278,13 @@ def _untouched(rows, review):
     if marks == [row["default"] == "yes" for row in rows]:
         return True
     # The check marks nothing when the default image is damaged.
+    if any(marks):
+        return False
+    if review is None:
+        return any("unreadable" in row["flag"] for row in defaults)
     candidates = candidates_by_name(review)
     damaged = (candidates.get(clean_name(row["filename"])) for row in defaults)
-    return not any(marks) and any(
-        c is not None and c.status == "unreadable" for c in damaged)
+    return any(c is not None and c.status == "unreadable" for c in damaged)
 
 
 def _changed_message(review, old_rows, new_rows, reason):
@@ -348,16 +371,21 @@ def merge_choices(reviews, old, *, subject=None, accept_default=False):
     ``reviews`` are the SessionReviews of the dataset, or of ``subject`` only,
     and ``old`` is the previous table as read_choices returns it. With
     ``accept_default``, sessions nobody has decided on are marked "bulk".
-    No file is read or written.
+    Rows of a session that was not found are removed if nobody has edited
+    them, and kept as typed otherwise. No file is read or written.
     """
     table = {key: [dict(row) for row in rows] for key, rows in old.items()
              if subject is not None and key[0] != subject}
     messages = []
     reviewed_keys = {(review.subject, review.session) for review in reviews}
-    for key in old:
-        if key not in reviewed_keys and key not in table:
+    for key, rows in old.items():
+        if key in reviewed_keys or key in table:
+            continue
+        if _untouched(rows, None):
             messages.append(f"{session_name(*key)}: this session has no anat "
                             "folder any more, so its rows were removed.")
+        else:
+            table[key] = [dict(row) for row in rows]
 
     for review in reviews:
         key = (review.subject, review.session)

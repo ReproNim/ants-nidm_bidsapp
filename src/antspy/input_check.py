@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .input_choices import (
     ChoicesError, candidates_by_name, decide, judge_cells, merge_choices, read_choices,
-    write_choices)
+    session_name, write_choices)
 from .input_page import write_page
 from .input_review import BLOCKING, review_dataset
 
@@ -74,7 +74,7 @@ def _download_commands(reviews, decisions, waiting):
             for names in files.values() if names]
 
 
-def _next_steps(waiting, mistaken, no_usable_image):
+def _next_steps(waiting, mistaken, no_usable_image, absent):
     give_table = ("Give the jobs the table: add --input-choices <path to "
                   "input_choices.tsv> to their command.")
     lines = []
@@ -102,6 +102,11 @@ def _next_steps(waiting, mistaken, no_usable_image):
             "Rows of other subjects have mistakes. Run the check without "
             "--participant-label to see them, correct input_choices.tsv and run "
             "it again. The check ends with exit status 3 until then.")
+    if absent:
+        lines.append(
+            "Some rows match no session of the dataset. Correct or delete the "
+            f"rows of {', '.join(absent)} in input_choices.tsv, then run the check "
+            "again. The check ends with exit status 3 until then.")
     return lines or [
         "No session needs a decision. The check ended with exit status 0.",
         "input_choices.tsv records the choices, and index.html shows the "
@@ -113,8 +118,12 @@ def _summary(reviews, without_anat, table, decisions, subject, messages):
     by_key = {(review.subject, review.session): review for review in reviews}
     kinds, waiting = Counter(), []
     others, mistaken = 0, 0  # sessions of subjects not checked this run
+    absent = []  # sessions of the table that a checked subject does not have
     for key, rows in table.items():
         if key not in by_key:
+            if subject is None or key[0] == subject:
+                absent.append(session_name(*key))
+                continue
             kind, _ = judge_cells(rows)
             mistaken += kind == "invalid"
             others += kind in ("open", "changed", "default")
@@ -158,10 +167,13 @@ def _summary(reviews, without_anat, table, decisions, subject, messages):
     if mistaken:
         lines.append("Sessions of other subjects with mistakes in their rows: "
                      f"{mistaken}")
+    if absent:
+        lines.append("Sessions in the table that match no session of the dataset: "
+                     f"{len(absent)} ({', '.join(absent)})")
 
     lines += ["", "What to do next"]
     lines += _next_steps(len(waiting) + others, mistaken, any(
-        "no_usable_image" in by_key[key].flags for key in waiting))
+        "no_usable_image" in by_key[key].flags for key in waiting), absent)
 
     commands = _download_commands(reviews, decisions, waiting)
     if commands:
@@ -170,7 +182,7 @@ def _summary(reviews, without_anat, table, decisions, subject, messages):
                   *(f"  {command}" for command in commands)]
     if messages:
         lines += ["", "About your earlier choices:", *messages]
-    return "\n".join(lines) + "\n", bool(waiting or others or mistaken)
+    return "\n".join(lines) + "\n", bool(waiting or others or mistaken or absent)
 
 
 def run_input_check(args, logger):

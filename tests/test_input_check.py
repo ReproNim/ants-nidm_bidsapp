@@ -468,3 +468,75 @@ def test_the_note_on_unusable_images_comes_before_running_again(tmp_path):
     steps = _summary(tmp_path).split("What to do next")[1]
     note = steps.index("A session with no usable image")
     assert steps.index("2. Edit") < note < steps.index("3. Run the check again.")
+
+
+def _add_row(tmp_path, *cells):
+    with open(_table(tmp_path), "a") as table:
+        table.write("\t".join(cells) + "\n")
+
+
+def test_row_with_a_dropped_zero_stops_the_check(tmp_path, caplog):
+    _two_runs(tmp_path / "bids", "0051456")
+    assert _check(tmp_path) == 3
+    _add_row(tmp_path, "51456", "n/a",
+             "sub-0051456/anat/sub-0051456_run-2_T1w.nii.gz", "", "", "", "no", "yes")
+    before = _files(_out(tmp_path))
+
+    assert _check(tmp_path) == 1
+
+    assert "leading zeros" in caplog.text
+    assert _files(_out(tmp_path)) == before
+
+
+def test_rows_that_match_no_session_wait(tmp_path):
+    _image(tmp_path / "bids", "0051456")
+    _image(tmp_path / "bids", "02")
+    assert _check(tmp_path) == 0
+    _add_row(tmp_path, "51456", "n/a", "", "", "", "", "no", "yes")
+    # The check writes the id with its sub-, as in every row.
+    before = [{**row, "participant_id": "sub-51456"} for row in _rows(tmp_path)]
+
+    assert _check(tmp_path) == 3
+
+    summary = _summary(tmp_path)
+    assert ("Sessions in the table that match no session of the dataset: 1 "
+            "(sub-51456)\n") in summary
+    assert "Correct or delete the rows of sub-51456" in summary
+    assert "still needs a decision" not in summary
+    assert "No session needs a decision" not in summary
+    page = (_out(tmp_path) / "index.html").read_text()
+    assert "no session of the dataset matches this row" in page
+    assert "run the check for this subject" not in page
+    assert _rows(tmp_path) == before
+    # Another subject's check leaves the row and says nothing about it.
+    assert _check(tmp_path, "--participant-label", "02") == 0
+    assert _rows(tmp_path) == before
+    assert "match no session" not in _summary(tmp_path)
+
+
+def test_one_subject_check_waits_for_its_own_unmatched_rows(tmp_path):
+    _image(tmp_path / "bids", "01", session="01")
+    assert _check(tmp_path) == 0
+    _add_row(tmp_path, "sub-01", "ses-1", "", "", "", "", "no", "yes")
+
+    assert _check(tmp_path, "--participant-label", "01") == 3
+
+    assert "(sub-01 ses-1)" in _summary(tmp_path)
+
+
+def test_a_decision_survives_a_time_without_the_folder(tmp_path):
+    _image(tmp_path / "bids", "02")
+    _two_runs(tmp_path / "bids", "01")
+    assert _check(tmp_path) == 3
+    _edit(tmp_path, "01", 1, use="no")
+    _edit(tmp_path, "01", 2, use="yes")
+    assert _check(tmp_path) == 0
+    before = _rows(tmp_path)
+    (tmp_path / "bids" / "sub-01").rename(tmp_path / "away")
+
+    assert _check(tmp_path) == 3
+    assert _rows(tmp_path) == before
+    (tmp_path / "away").rename(tmp_path / "bids" / "sub-01")
+
+    assert _check(tmp_path) == 0
+    assert _rows(tmp_path) == before

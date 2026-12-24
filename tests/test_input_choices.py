@@ -105,10 +105,46 @@ def test_session_without_a_session_folder():
     f"sub-02/../{RUN1}",
     f"/data/bids/{RUN1}",
 ])
-def test_path_outside_the_session_is_invalid(tmp_path, filename):
+def test_path_outside_the_session_is_refused(tmp_path, filename):
     path = _write(tmp_path, [_line(filename=filename, use="yes")])
-    rows = read_choices(path)[("01", "1")]
-    assert decide(rows, _review()).kind == "invalid"
+    with pytest.raises(ChoicesError, match="line 2: filename"):
+        read_choices(path)
+
+
+ZEROS = "sub-0051456/anat/sub-0051456_run-1_T1w.nii.gz"
+PADDED = "sub-01/ses-01/anat/sub-01_ses-01_run-1_T1w.nii.gz"
+
+
+@pytest.mark.parametrize("participant, session, filename", [
+    pytest.param("51456", "n/a", ZEROS, id="leading-zeros-dropped"),
+    pytest.param("sub-01", "", PADDED, id="session-blank"),
+    pytest.param("sub-01", "n/a", PADDED, id="session-n/a"),
+    pytest.param("sub-01", "1", PADDED, id="session-zero-dropped"),
+    pytest.param("sub-02", "n/a", "sub-03/anat/sub-03_T1w.nii.gz",
+                 id="other-subject"),
+])
+def test_row_whose_ids_do_not_fit_its_file(tmp_path, participant, session, filename):
+    path = _write(tmp_path, [
+        _line(participant, session, filename, use="no", reviewed="yes")])
+    with pytest.raises(ChoicesError) as error:
+        read_choices(path)
+    for words in ("line 2:", repr(filename), f"participant_id {participant!r}",
+                  f"session_id {session!r}", "leading zeros", "sub- and ses-"):
+        assert words in str(error.value)
+
+
+def test_every_row_whose_ids_do_not_fit_is_named(tmp_path):
+    path = _write(tmp_path, [_line("1"), _line(), _line("2")])
+    with pytest.raises(ChoicesError) as error:
+        read_choices(path)
+    assert "line 2:" in str(error.value) and "line 4:" in str(error.value)
+    assert "line 3:" not in str(error.value)
+
+
+@pytest.mark.parametrize("filename", ["", "n/a"])
+def test_row_without_a_file_may_name_any_session(tmp_path, filename):
+    path = _write(tmp_path, [_line("51456", "n/a", filename, use="no")])
+    assert list(read_choices(path)) == [("51456", None)]
 
 
 HEADER = "\t".join(COLUMNS)
@@ -129,11 +165,11 @@ def _write(tmp_path, lines, header=HEADER, name="input_choices.tsv"):
 def test_reads_rows_by_session_in_file_order(tmp_path):
     path = _write(tmp_path, [
         _line(filename=RUN2, use="no"),
-        _line("02", "n/a", "a"),
+        _line("02", "n/a", "sub-02/anat/a"),
         "",
         "\t" * 7,
         _line("01", "1"),
-        _line("sub-03", "", "b", default="", use="", reviewed=""),
+        _line("sub-03", "", "sub-03/anat/b", default="", use="", reviewed=""),
     ])
     table = read_choices(path)
     assert list(table) == [("01", "1"), ("02", None), ("03", None)]
@@ -235,7 +271,7 @@ def test_unclosed_quote_names_the_line_it_is_on(tmp_path, ending):
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
 def test_line_numbers_with_quoted_cells_and_blank_lines(tmp_path, ending):
-    lines = [HEADER, _line(filename=f'"{RUN1}"'), "", _line("sub-02")]
+    lines = [HEADER, _line(filename=f'"{RUN1}"'), "", _line("sub-02", filename="n/a")]
     path = tmp_path / "input_choices.tsv"
     path.write_bytes(ending.join(lines).encode())
     table = read_choices(path)
@@ -361,11 +397,35 @@ def test_subjects_outside_the_limit_are_unchanged():
 
 
 @pytest.mark.parametrize("subject", [None, "01"])
-def test_rows_of_a_session_that_is_gone_are_removed(subject):
-    table, messages = merge_choices([], _old(reviewed="yes"), subject=subject)
+def test_untouched_rows_of_a_session_that_is_gone_are_removed(subject):
+    table, messages = merge_choices([], _old(), subject=subject)
     assert table == {}
     assert len(messages) == 1
     assert "sub-01 ses-1" in messages[0] and "removed" in messages[0]
+
+
+def _damaged_default_rows():
+    rows = _old(marked=None)
+    for row in rows[KEY]:
+        row["flag"] = "several_runs,unreadable"
+    return rows
+
+
+def test_untouched_damaged_rows_of_a_session_that_is_gone_are_removed():
+    assert merge_choices([], _damaged_default_rows())[0] == {}
+
+
+@pytest.mark.parametrize("old", [
+    pytest.param(_old(reviewed="yes"), id="reviewed"),
+    pytest.param(_old(reviewed="bulk"), id="bulk"),
+    pytest.param(_old(reviewed="changed"), id="changed"),
+    pytest.param(_old(marked=2), id="moved-use"),
+    pytest.param(_old(marked=None), id="unmarked"),
+    pytest.param({KEY: [_hand(2)]}, id="added-by-hand"),
+    pytest.param({KEY: [_hand(1, use="no", reviewed="yes")]}, id="left-out-by-hand"),
+])
+def test_decided_rows_of_a_session_that_is_gone_are_kept(old):
+    assert merge_choices([], old, accept_default=True) == (old, [])
 
 
 def _merge_twice(review, old):
@@ -575,9 +635,9 @@ def test_rerun_without_changes_gives_the_same_table(tmp_path):
 
 def test_written_table_reads_back_equal(tmp_path):
     table, _ = merge_choices([_now()], {KEY: [_hand(2), _hand(1, use="")]})
-    table[KEY] += [dict(_row(name), participant_id="sub-01")
-                   for name in ('a "quoted" name', '"starts with a quote',
-                                "a\ttab", "Zoë")]
+    table[KEY] += [dict(_row(f"sub-01/ses-1/anat/{number}"), flag=text)
+                   for number, text in enumerate(
+                       ('a "quoted" text', '"starts with a quote', "a\ttab", "Zoë"))]
     path = tmp_path / "new folder" / "input_choices.tsv"
     assert write_choices(path, table) is None
     assert read_choices(path) == table

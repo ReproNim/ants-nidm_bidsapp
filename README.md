@@ -340,7 +340,7 @@ The exit status says what is next:
 | Status | Meaning |
 |---|---|
 | 0 | nothing needs a decision |
-| 3 | some sessions need a decision (or, with `--participant-label`, rows of other subjects have mistakes) |
+| 3 | some sessions need a decision, or rows match no session (or, with `--participant-label`, rows of other subjects have mistakes) |
 | 1 | error, for example a mistake in the table |
 | 2 | mistake in the command line |
 
@@ -370,6 +370,14 @@ In a session with no image marked (a damaged default is not marked), setting
 If `reviewed` says `changed`, images were added or removed, or the default
 changed, since an earlier check. Make sure the right image is marked, then set
 `reviewed` to `yes` as well.
+
+Write ids with `sub-` and `ses-`, as the check writes them. Spreadsheet
+programs drop leading zeros from an id such as `0051456`. The check and the jobs
+stop at a row whose `filename` path is not in the folder of its `participant_id` and
+`session_id`, and name the line. If a row you edited or added belongs to no
+session of the dataset, the check keeps it, names the session and exits with
+status 3 until you correct or delete the row. Rows nobody edited are removed
+when their session is gone.
 
 For example, this accepts the default for `sub-01`, uses run 2 for `sub-02`
 and leaves `sub-03` out (only some columns are shown):

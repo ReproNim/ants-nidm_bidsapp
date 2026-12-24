@@ -229,7 +229,9 @@ def write_page(out_dir, table, reviews, *, bids_dir, pictures=True, subject=None
         if name == "n/a":
             return ""
         candidates = reviewed.get(key)
-        if candidates is None:
+        if candidates is None and (subject is None or key[0] == subject):
+            why = "no session of the dataset matches this row"
+        elif candidates is None:
             if not _names_session_image(name, *key):
                 why = "not an image of this session"
             elif not pictures:
