@@ -428,15 +428,8 @@ For a dataset with sessions, add `--session-label` to the job command. A table
 kept elsewhere must be mounted in the container.
 
 **Under BABS,** finish the check and your choices before `babs init`, because
-BABS copies the table into the project once, at that step. Later edits to the
-original do not reach the jobs. To change the table later, edit the project's
-copy, `code/input_choices.tsv`, check it, then run
-`babs sync-code /path/to/project`; only jobs that start afterwards use the new
-table. To check it, copy it to `<output_dir>/input_check/input_choices.tsv`,
-which is the table the check reads, run the check without `--participant-label`
-until it exits with status 0, and copy the checked table back to
-`code/input_choices.tsv`. Run the check on your BIDS dataset as above, and add
-this to the
+BABS copies the table into the project once, at that step. Run the check on your
+BIDS dataset as above, and add this to the
 [BABS configuration](examples/babs-ants-nidm-bids-study.yaml):
 
 ```yaml
@@ -451,6 +444,16 @@ bids_app_args:
 
 Keep the copy under `code/`: a job checks out only the project's `code/` and
 `containers/` folders.
+
+Later edits to the original table do not reach the jobs. To change the table
+after `babs init`:
+
+1. Edit `<output_dir>/input_check/input_choices.tsv`, the table the check reads.
+2. Run the check without `--participant-label` until it exits with status 0.
+3. Copy the table over the project's `code/input_choices.tsv`.
+4. Run `babs sync-code /path/to/project`.
+
+Only jobs that start afterwards use the new table.
 
 #### Jobs
 
