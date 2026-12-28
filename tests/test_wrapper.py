@@ -34,6 +34,7 @@ mock_ants.get_mask = mock_image_read
 mock_ants.mask_image = mock_image_read
 
 # Import after mocking
+from src.antspy.inputs import AnatChoice
 from src.antspy.wrapper import ANTsSegmentation
 from src.registration.device import DeviceUnavailable
 
@@ -596,6 +597,33 @@ class TestANTsSegmentation(unittest.TestCase):
         self.assertEqual(sidecar["Sources"], [uri])
         mock_tsv.assert_called_once_with(result['segmentation'], "fusion")
 
+    def test_run_subject_uses_the_given_choice(self):
+        """The job's choice is segmented and named in the sidecar, even where
+        the default rule would pick another image."""
+        import json
+        anat = self.bids_dir / "sub-01" / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        for run in (1, 2):
+            (anat / f"sub-01_run-{run}_T1w.nii.gz").write_text("x")
+        second = anat / "sub-01_run-2_T1w.nii.gz"
+        choice = AnatChoice(second, [anat / "sub-01_run-1_T1w.nii.gz"], [])
+        seg = MagicMock()
+        seg.numpy.return_value = np.ones((2, 2, 2))
+        seg.spacing = (1.0, 1.0, 1.0)
+        with patch('ants.image_write'), patch('src.antspy.wrapper.write_dseg_tsv'), \
+             patch('src.antspy.wrapper.choose_anat_input',
+                   side_effect=AssertionError("chose again")), \
+             patch.object(self.segmenter, 'load_image', return_value=MagicMock()) as load, \
+             patch.object(self.segmenter, 'segment_image', return_value={
+                 'segmentation': seg, 'probabilityimages': [],
+                 'BrainExtractionMask': seg}):
+            self.assertTrue(self.segmenter.run_subject("sub-01", choice=choice))
+        load.assert_called_once_with(str(second))
+        self.assertIs(self.segmenter.last_choice, choice)
+        sidecar = self.output_dir / "sub-01" / "anat" / "sub-01_space-orig_dseg.json"
+        self.assertEqual(json.loads(sidecar.read_text())["Sources"],
+                         ["bids:raw:sub-01/anat/sub-01_run-2_T1w.nii.gz"])
+
     def test_run_subject_passes_method_to_save_results(self):
         anat = self.bids_dir / "sub-01" / "anat"
         anat.mkdir(parents=True, exist_ok=True)
@@ -657,6 +685,36 @@ class TestANTsSegmentation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._save([35, 17], "fusion")
         self.assertEqual(list(Path(first['segmentation']).parent.glob("*.tsv*")), [])
+
+    def test_a_failed_save_leaves_no_sidecar_from_the_earlier_run(self):
+        """The earlier sidecar names the earlier image. Beside a new dseg it
+        would record the wrong input."""
+        import nibabel as nib
+        first = self._save([16, 17], "quick")
+        sidecar = Path(first['segmentation'].replace('.nii.gz', '.json'))
+        self.assertTrue(sidecar.exists())
+        dseg_written = []
+
+        def write_then_fail(img, path):
+            if dseg_written:
+                raise OSError("disk quota exceeded")
+            dseg_written.append(sidecar.exists())
+            nib.save(nib.Nifti1Image(np.asarray(img.numpy(), dtype=np.float32), np.eye(4)),
+                     str(path))
+
+        seg = MagicMock()
+        seg.numpy.return_value = np.full((3, 2, 2), 16, dtype=np.float32)
+        seg.spacing = (1.0, 1.0, 1.0)
+        with patch('src.antspy.wrapper.ants.image_write', side_effect=write_then_fail):
+            with self.assertRaises(OSError):
+                self.segmenter.save_results(
+                    {'segmentation': seg, 'probabilityimages': [seg],
+                     'segmentation_numbers': [16], 'BrainExtractionMask': seg},
+                    "01", "1", input_t1w=str(self.bids_dir / "sub-01_T1w.nii.gz"),
+                    method="quick")
+        # Gone before the new dseg was written, not only after the failure.
+        self.assertEqual(dseg_written, [False])
+        self.assertFalse(sidecar.exists())
 
     def test_save_results_requires_the_method(self):
         with self.assertRaisesRegex(ValueError, "needs the segmentation method"):
@@ -728,6 +786,24 @@ class TestANTsSegmentation(unittest.TestCase):
             self.assertFalse(self.segmenter.run_subject("sub-01"))
         self.assertEqual(self.segmenter.last_failure_reason,
                          "could not load sub-01_T1w.nii.gz")
+
+    def test_run_subject_fails_when_better_image_is_not_downloaded(self):
+        """Better-ranked images that are not downloaded are not replaced by the
+        next one, and only those are named."""
+        anat = self.bids_dir / "sub-01" / "anat"
+        anat.mkdir(parents=True, exist_ok=True)
+        for run in (1, 2, 4):
+            (anat / f"sub-01_run-{run}_T1w.nii.gz").symlink_to(anat / "no-such-object")
+        (anat / "sub-01_run-3_T1w.nii.gz").write_text("x")
+        with patch.object(self.segmenter, 'load_image') as mock_load:
+            self.segmenter.max_voxel_size = None
+            self.assertFalse(self.segmenter.run_subject("sub-01"))
+            mock_load.assert_not_called()
+        self.assertIn("datalad get sub-01/anat/sub-01_run-1_T1w.nii.gz "
+                      "sub-01/anat/sub-01_run-2_T1w.nii.gz`",
+                      self.segmenter.last_failure_reason)
+        self.assertNotIn("run-3", self.segmenter.last_failure_reason)
+        self.assertNotIn("run-4", self.segmenter.last_failure_reason)
 
     def test_run_subject_session_with_run_entity(self):
         """ABIDE II longitudinal names (sub-X_ses-N_run-1_T1w) must be found,

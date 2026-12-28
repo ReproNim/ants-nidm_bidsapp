@@ -19,7 +19,10 @@ from natsort import natsorted
 from src.registration import apply_warp, build_label_map, register_to_template, warp_atlases
 from src.registration.device import resolve_device
 from src.antspy.dseg_table import dseg_tsv_path, write_dseg_tsv
-from src.antspy.inputs import DEFAULT_MAX_VOXEL_SIZE, bids_relative, choose_anat_input
+from src.antspy.inputs import (
+    DEFAULT_MAX_VOXEL_SIZE, bids_relative, choose_anat_input, log_choice,
+    missing_download_message,
+    missing_downloads)
 
 #: Registration scratch for one subject is ~1-2 GB; below this much free
 #: space under $TMPDIR the app uses output_dir/tmp instead.
@@ -618,6 +621,9 @@ class ANTsSegmentation:
         # Save labeled image
         label_filename = f"sub-{bids_subject}{session_part}_space-orig_dseg.nii.gz"
         label_path = anat_dir / label_filename
+        # A sidecar from an earlier run names the previous image. Remove it
+        # first, so a failed save cannot leave it beside the new segmentation.
+        Path(str(label_path).replace('.nii.gz', '.json')).unlink(missing_ok=True)
         ants.image_write(segmentation['segmentation'], str(label_path))
         # A lookup table from an earlier run describes the previous image.
         dseg_tsv_path(label_path).unlink(missing_ok=True)
@@ -805,7 +811,7 @@ class ANTsSegmentation:
             if output_dir:
                 self.output_dir = original_output
         
-    def run_subject(self, subject_id, session_label=None, method='fusion'):
+    def run_subject(self, subject_id, session_label=None, method='fusion', choice=None):
         """Run ANTs segmentation for a subject.
         
         Parameters
@@ -816,6 +822,9 @@ class ANTsSegmentation:
             Session label (with "ses-" prefix)
         method : str, optional
             Segmentation method ('quick' or 'fusion')
+        choice : AnatChoice, optional
+            The image to segment, if the caller has chosen it. By default the
+            image is chosen here.
             
         Returns
         -------
@@ -833,10 +842,13 @@ class ANTsSegmentation:
             self.last_failure_reason = None
             self.last_choice = None
             # Find input image (run-/acq- entities allowed; see inputs.py)
-            choice = choose_anat_input(self.bids_dir, bids_subject, bids_session,
-                                       suffix=self.modality,
-                                       max_voxel_size=self.max_voxel_size,
-                                       logger=self.logger)
+            if choice is None:
+                choice = choose_anat_input(self.bids_dir, bids_subject, bids_session,
+                                           suffix=self.modality,
+                                           max_voxel_size=self.max_voxel_size,
+                                           logger=self.logger)
+            else:
+                log_choice(choice, self.modality, self.max_voxel_size, self.logger)
             self.last_choice = choice
             input_file = choice.chosen
             if input_file is None and choice.too_coarse:
@@ -849,6 +861,11 @@ class ANTsSegmentation:
             if input_file is None:
                 self.last_failure_reason = f"no {self.modality} image found"
                 self.logger.error(f"No {self.modality} image found for subject {subject_id}")
+                return False
+            missing = missing_downloads(choice)
+            if missing:
+                self.last_failure_reason = missing_download_message(missing, self.bids_dir)
+                self.logger.error(f"Not segmenting {subject_id}: {self.last_failure_reason}")
                 return False
             self.logger.info(f"Processing {input_file}")
             

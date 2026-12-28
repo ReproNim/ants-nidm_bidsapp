@@ -21,11 +21,17 @@ import ants
 # Import local modules
 from src.antspy.wrapper import ANTsSegmentation
 from src.antspy.dseg_table import LABEL_PROTOCOL_BY_METHOD, write_dseg_tsv
+from src.antspy.input_check import run_input_check
+from src.antspy.input_choices import ChoicesError, read_choices, session_name
+from src.antspy.input_review import review_session
+from src.antspy.job_input import earlier_outputs, resolve_job_input, warning_text
 from src.antspy.inputs import (
     DEFAULT_MAX_VOXEL_SIZE,
     AnatChoice,
     bids_relative,
     choose_anat_input,
+    missing_download_message,
+    missing_downloads,
     recorded_anat_input,
 )
 
@@ -367,6 +373,8 @@ def resolve_anat_choice(args, segmenter, derivatives_dir, bids_subject, bids_ses
     existing segmentation recorded in its dseg sidecar, since the current rule
     or --max-voxel-size may pick a different image than the one segmented.
     Only when neither is available is the image chosen afresh.
+    Under --skip-ants that fresh choice raises FileNotFoundError when the best
+    of several images is not downloaded, since it would be a guess.
     """
     choice = getattr(segmenter, 'last_choice', None)
     if isinstance(choice, AnatChoice):
@@ -381,14 +389,141 @@ def resolve_anat_choice(args, segmenter, derivatives_dir, bids_subject, bids_ses
             "The existing segmentation does not record its input (no Sources in "
             "its dseg sidecar); choosing it again, which may name a different "
             "image than the one segmented")
+        choice = choose_anat_input(args.bids_dir, bids_subject, bids_session,
+                                   suffix=args.modality, max_voxel_size=args.max_voxel_size)
+        missing = missing_downloads(choice)
+        # A single image leaves no doubt, and a NIDM-only rerun needs no data.
+        if missing and (choice.not_used or choice.too_coarse):
+            raise FileNotFoundError(missing_download_message(missing, args.bids_dir))
+        return choice
     return choose_anat_input(args.bids_dir, bids_subject, bids_session,
                              suffix=args.modality, max_voxel_size=args.max_voxel_size)
+
+
+def read_recorded_input_choice(subject_dir, bids_dir, logger):
+    """input_choice of the run that made the existing segmentation, or None.
+
+    processing_summary.json may come from a later job that failed or chose
+    another image. Its entry counts only if it names the image in the dseg
+    sidecar and records no failed or skipped segmentation.
+    """
+    try:
+        with open(Path(subject_dir) / "processing_summary.json") as f:
+            summary = json.load(f)
+        recorded = summary.get("input_choice")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(recorded, dict):
+        return None
+    segmented = recorded_anat_input(subject_dir, bids_dir)
+    if (segmented is not None
+            and summary.get("input_file") == bids_relative(segmented.chosen, bids_dir)
+            and not summary.get("failure_reason") and not summary.get("skipped")):
+        return recorded
+    logger.warning("input_choice was not copied: the earlier "
+                   "processing_summary.json does not describe this segmentation")
+    return None
+
+
+def input_choice_entry(job_input):
+    """The input_choice entry of processing_summary.json."""
+    return {"decided_by": job_input.decided_by, "flags": list(job_input.flags),
+            "warnings": list(job_input.warnings)}
+
+
+def remove_input_warnings(logger, subject_dir):
+    """Delete the input_warnings.txt of an earlier run."""
+    try:
+        (Path(subject_dir) / "input_warnings.txt").unlink(missing_ok=True)
+    except OSError as e:
+        logger.warning(f"Could not delete the earlier input_warnings.txt: {e}")
+
+
+def save_input_warnings(logger, subject_dir, label, job_input, bids_dir):
+    """Write input_warnings.txt, if the job has warnings, and log it."""
+    if not job_input.warnings:
+        return
+    text = warning_text(label, job_input, bids_dir)
+    for line in text.splitlines():
+        logger.warning(line)
+    try:
+        Path(subject_dir).mkdir(parents=True, exist_ok=True)
+        (Path(subject_dir) / "input_warnings.txt").write_text(text, encoding="utf-8")
+    except OSError as e:
+        logger.warning(f"Could not write input_warnings.txt: {e}")
+
+
+def apply_input_choice(args, derivatives_dir, bids_subject, bids_session, logger):
+    """Settle the job's input before anything else is read or written.
+
+    Returns ``(job_input, status)``. A status that is not None ends the job: the
+    session is left out in the choices table, or its rows cannot be followed.
+    With --skip-ants both are None: the earlier run chose the image.
+    """
+    if args.skip_ants:
+        return None, None
+    review = review_session(
+        args.bids_dir, bids_subject, bids_session, suffix=args.modality,
+        max_voxel_size=args.max_voxel_size)
+    table = getattr(args, "input_choices_table", None) or {}
+    job_input = resolve_job_input(
+        review, table.get((bids_subject, bids_session)), args.bids_dir)
+    if not job_input.left_out and job_input.problem is None:
+        return job_input, None
+
+    label = session_name(bids_subject, bids_session)
+    subject_dir = subject_output_dir(derivatives_dir, bids_subject, bids_session)
+    if job_input.left_out:
+        outputs = earlier_outputs(subject_dir)
+        if outputs:
+            logger.error(f"{label} is left out in the choices table, but an earlier "
+                         "run left these outputs. Nothing was changed. Remove them, "
+                         "or choose an image in the table.")
+            for path in outputs:
+                logger.error(f"  {path.relative_to(derivatives_dir).as_posix()}")
+            return job_input, 1
+        logger.info(f"{label} is left out in the choices table; not segmenting it")
+        for warning in job_input.warnings:
+            logger.warning(f"{label}: {warning}")
+    else:
+        logger.error(f"Not segmenting {label}: {job_input.problem}")
+
+    remove_input_warnings(logger, subject_dir)
+    save_processing_summary(
+        logger=logger, subject_dir=subject_dir, bids_subject=bids_subject,
+        bids_session=bids_session, app_version=APP_VERSION, succeeded=False,
+        nidm_written=False, failure_reason=job_input.problem,
+        input_choice=input_choice_entry(job_input), skipped=job_input.left_out)
+    return job_input, 0 if job_input.left_out else 1
+
+
+def finish_job(logger, args, job_input, segmented, derivatives_dir, bids_subject,
+               bids_session, **outcome):
+    """Write processing_summary.json and, after a segmentation, the warning file.
+
+    ``job_input`` is None with --skip-ants. ``outcome`` is passed on to
+    save_processing_summary.
+    """
+    subject_dir = subject_output_dir(derivatives_dir, bids_subject, bids_session)
+    # Read before the summary is replaced: with --skip-ants the earlier run's
+    # entry is kept if it fits the segmentation, and its warning file stays.
+    input_choice = (input_choice_entry(job_input) if job_input
+                    else read_recorded_input_choice(subject_dir, args.bids_dir, logger))
+    save_processing_summary(
+        logger=logger, subject_dir=subject_dir, bids_subject=bids_subject,
+        bids_session=bids_session, app_version=APP_VERSION,
+        bids_dir=args.bids_dir, input_choice=input_choice, **outcome)
+    # The file says which image was used, so none is written if none was.
+    if job_input and segmented:
+        save_input_warnings(
+            logger, subject_dir, session_name(bids_subject, bids_session),
+            job_input, args.bids_dir)
 
 
 def save_processing_summary(logger, subject_dir, bids_subject, bids_session,
                             app_version, succeeded, nidm_written,
                             bids_dir=None, anat_choice=None, failure_reason=None,
-                            version_info=None):
+                            version_info=None, input_choice=None, skipped=False):
     """Write processing_summary.json inside the subject directory.
 
     BABS zips only sub-<id>/, so anything written outside it is dropped from the
@@ -398,6 +533,9 @@ def save_processing_summary(logger, subject_dir, bids_subject, bids_session,
     ``anat_choice`` is choose_anat_input's result: the image segmented, the
     fine-enough images not used, and those skipped as too coarse (with their
     voxel sizes), all relative to ``bids_dir``.
+
+    ``input_choice`` says who decided on the image and what was unclear about
+    it. A ``skipped`` session counts as neither success nor failure.
     """
     subject_label = f"sub-{bids_subject}"
     if bids_session:
@@ -406,11 +544,11 @@ def save_processing_summary(logger, subject_dir, bids_subject, bids_session,
     summary = {
         "total": 1,
         "success": 1 if succeeded else 0,
-        "failure": 0 if succeeded else 1,
-        "skipped": 0,
+        "failure": 0 if succeeded or skipped else 1,
+        "skipped": 1 if skipped else 0,
         "success_list": [subject_label] if succeeded else [],
-        "failure_list": [] if succeeded else [subject_label],
-        "skipped_list": [],
+        "failure_list": [] if succeeded or skipped else [subject_label],
+        "skipped_list": [subject_label] if skipped else [],
         "nidm_written": nidm_written,
         "version_info": (get_version_info(app_version) if version_info is None
                          else version_info),
@@ -423,6 +561,8 @@ def save_processing_summary(logger, subject_dir, bids_subject, bids_session,
             bids_relative(p, bids_dir): list(z) for p, z in anat_choice.too_coarse}
     if failure_reason:
         summary["failure_reason"] = failure_reason
+    if input_choice is not None:
+        summary["input_choice"] = input_choice
 
     try:
         subject_dir = Path(subject_dir)
@@ -560,6 +700,25 @@ def parse_arguments():
                              'fail the subject if none is fine enough '
                              f'[default: {DEFAULT_MAX_VOXEL_SIZE}]')
 
+    parser.add_argument('--input-choices', metavar='FILE',
+                        help='The input_choices.tsv written by --check-inputs. A job '
+                             'segments the image it marks for the session, skips a '
+                             'session it leaves out, and stops if the rows of the '
+                             'session are unfinished or wrong. Without it, or without '
+                             'rows for the session, the default image is used')
+    parser.add_argument('--check-inputs', action='store_true',
+                        help='Only look for sessions where the choice of input image is '
+                             'unclear, then stop. Writes input_choices.tsv, index.html and '
+                             'summary.txt to <output_dir>/input_check/. Needs no GPU. Exit '
+                             'status: 0 nothing to decide, 3 some sessions need a '
+                             'decision, 1 error')
+    parser.add_argument('--accept-default-inputs', action='store_true',
+                        help='With --check-inputs: accept the default image for every '
+                             'session you have not decided on that has one. The table '
+                             'records this as bulk')
+    parser.add_argument('--no-pictures', action='store_true',
+                        help='With --check-inputs: do not draw the pictures for index.html')
+
     parser.add_argument('-v', '--verbose', help='Verbose output',
                         action='store_true')
     parser.add_argument('--version', action='version',
@@ -574,6 +733,27 @@ def parse_arguments():
     for name in ("bids_dir", "output_dir"):
         if not getattr(args, name).strip():
             parser.error(f"{name} must not be empty")
+    for name in ("accept_default_inputs", "no_pictures"):
+        if getattr(args, name) and not args.check_inputs:
+            parser.error(f"--{name.replace('_', '-')} needs --check-inputs")
+    if args.check_inputs:
+        if args.skip_ants:
+            parser.error("--check-inputs cannot be used with --skip-ants")
+        if args.session_label is not None:
+            parser.error("--check-inputs cannot be used with --session-label: it "
+                         "checks every session")
+    args.input_choices_table = None
+    if args.input_choices is not None:
+        if args.check_inputs:
+            parser.error("--input-choices cannot be used with --check-inputs, which "
+                         "reads the table in <output_dir>/input_check/")
+        if args.skip_ants:
+            parser.error("--input-choices cannot be used with --skip-ants: the "
+                         "earlier run chose the image")
+        try:
+            args.input_choices_table = read_choices(args.input_choices)
+        except (OSError, ChoicesError) as e:
+            parser.error(f"--input-choices {args.input_choices!r}: {e}")
     if args.skip_ants and not args.ants_input:
         parser.error("--skip-ants requires --ants-input to specify existing ANTs derivatives")
     if args.method is None:
@@ -877,6 +1057,11 @@ def process_participant(args, logger):
     
     logger.info(f"Processing single-session data for subject {participant_label}")
 
+    job_input, status = apply_input_choice(
+        args, derivatives_dir, bids_subject, bids_session, logger)
+    if status is not None:
+        return status
+
     # Look the NIDM input up before segmenting: an unfetched annex file, or one
     # the converter would refuse because it cannot find this subject in it, is
     # an error, and it should cost seconds, not a GPU segmentation.
@@ -890,8 +1075,13 @@ def process_participant(args, logger):
                     nidm_input_file, bids_subject, participant_label, logger):
                 return 1
 
+    if job_input:
+        remove_input_warnings(
+            logger, subject_output_dir(derivatives_dir, bids_subject, bids_session))
+
     success = True
     table_failure = None
+    segmented = False
     
     # Run ANTs segmentation (unless skipped)
     if args.skip_ants:
@@ -906,7 +1096,9 @@ def process_participant(args, logger):
             success = False
     else:
         # Run segmentation
-        if segmenter.run_subject(participant_label, None, method=args.method):
+        segmented = segmenter.run_subject(participant_label, None, method=args.method,
+                                          choice=job_input.choice)
+        if segmented:
             logger.info(f"Segmentation completed for subject {participant_label}")
         else:
             success = False
@@ -934,15 +1126,11 @@ def process_participant(args, logger):
             version_info=version_info,
         )
     
-    save_processing_summary(
-        logger=logger,
-        subject_dir=subject_output_dir(derivatives_dir, bids_subject, bids_session),
-        bids_subject=bids_subject,
-        bids_session=bids_session,
-        app_version=APP_VERSION,
+    finish_job(
+        logger, args, job_input, segmented, derivatives_dir, bids_subject,
+        bids_session,
         succeeded=success,
         nidm_written=(not args.skip_nidm) and success,
-        bids_dir=args.bids_dir,
         anat_choice=anat_choice,
         failure_reason=_failure_reason(segmenter) or table_failure,
         version_info=version_info,
@@ -998,6 +1186,11 @@ def process_session(args, logger):
     
     logger.info(f"Processing session {session_label} for subject {participant_label}")
 
+    job_input, status = apply_input_choice(
+        args, derivatives_dir, bids_subject, bids_session, logger)
+    if status is not None:
+        return status
+
     # Look the NIDM input up before segmenting: an unfetched annex file, or one
     # the converter would refuse because it cannot find this subject in it, is
     # an error, and it should cost seconds, not a GPU segmentation.
@@ -1012,8 +1205,13 @@ def process_session(args, logger):
                     f"{participant_label} {session_label}", logger):
                 return 1
 
+    if job_input:
+        remove_input_warnings(
+            logger, subject_output_dir(derivatives_dir, bids_subject, bids_session))
+
     success = True
     table_failure = None
+    segmented = False
     
     # Run ANTs segmentation (unless skipped)
     if args.skip_ants:
@@ -1028,7 +1226,10 @@ def process_session(args, logger):
             success = False
     else:
         # Run segmentation
-        if segmenter.run_subject(participant_label, session_label, method=args.method):
+        segmented = segmenter.run_subject(
+            participant_label, session_label, method=args.method,
+            choice=job_input.choice)
+        if segmented:
             logger.info(f"Segmentation completed for session {session_label}")
         else:
             success = False
@@ -1056,15 +1257,11 @@ def process_session(args, logger):
             version_info=version_info,
         )
     
-    save_processing_summary(
-        logger=logger,
-        subject_dir=subject_output_dir(derivatives_dir, bids_subject, bids_session),
-        bids_subject=bids_subject,
-        bids_session=bids_session,
-        app_version=APP_VERSION,
+    finish_job(
+        logger, args, job_input, segmented, derivatives_dir, bids_subject,
+        bids_session,
         succeeded=success,
         nidm_written=(not args.skip_nidm) and success,
-        bids_dir=args.bids_dir,
         anat_choice=anat_choice,
         failure_reason=_failure_reason(segmenter) or table_failure,
         version_info=version_info,
@@ -1092,6 +1289,10 @@ def main():
     os.makedirs(args.output_dir, exist_ok=True)
     
     try:
+        if args.check_inputs:
+            # Returns before initialize(), which reads the dataset with pybids and
+            # creates the segmenter, and that needs a GPU.
+            return run_input_check(args, logger)
         if args.analysis_level == 'participant':
             return process_participant(args, logger)
         elif args.analysis_level == 'session':

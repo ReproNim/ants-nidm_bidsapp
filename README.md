@@ -11,7 +11,8 @@ NIDM (RDF/Turtle) so the results can be pooled and queried across studies.
 
 For each subject (or subject and session) the pipeline:
 
-1. picks the T1w image to process (see [Input images](#input-images));
+1. picks the T1w image to process (see
+   [Choosing the input image](#choosing-the-input-image));
 2. corrects intensity bias with N4 and extracts the brain with
    `antsBrainExtraction.sh` (ANTs);
 3. registers each of the 20 OASIS-TRT-20 atlases to the subject on the GPU
@@ -47,9 +48,11 @@ device -- `quick` too, because the subject-to-template registration it depends
 on moved along with the fusion loop.
 
 With no visible GPU the app **exits immediately** with `DeviceUnavailable`,
-before reading any image. It does not fall back to CPU: FireANTs on CPU is
-slower than the ANTs code it replaced, so a silent fallback inside a BABS
-array would turn a fast job into a many-hour one while still exiting 0.
+before reading any image (the input check, `--check-inputs`, needs no GPU; see
+[Choosing the input image](#choosing-the-input-image)). It does not fall back to
+CPU: FireANTs on CPU is slower than the ANTs code it replaced, so a silent
+fallback inside a BABS array would turn a fast job into a many-hour one while
+still exiting 0.
 `--device cpu` remains available as an explicit opt-in for tests and small
 debugging runs.
 
@@ -227,6 +230,9 @@ at the session level, and gives the session through `$SESSION_SELECTION_FLAG`.
 When `--session-label` comes with `participant`, the app processes that session
 only, as it would at the `session` level.
 
+To give the jobs your choice of input images, see
+[Choosing the input image](#choosing-the-input-image).
+
 ## Running it on your own dataset
 
 A checklist for a new dataset.
@@ -234,9 +240,9 @@ A checklist for a new dataset.
 1. **Validate the BIDS layout.** The app reads `sub-<id>/anat/` or
    `sub-<id>/ses-<id>/anat/`. It indexes the dataset with pybids, which
    validates file names unless you pass `--skip-bids-validation`.
-2. **Check which T1w each subject will use.** See [Input images](#input-images).
-   After a run, `processing_summary.json` records the file that was segmented
-   and any that were not.
+2. **Check the inputs** with `--check-inputs`, before any GPU job. It lists the
+   sessions where the choice of T1w is unclear. See
+   [Choosing the input image](#choosing-the-input-image).
 3. **Choose the analysis level.** A dataset without `ses-` folders runs at
    `participant` level, one job per subject. A dataset with `ses-` folders
    runs one job per session: `session --participant-label X --session-label Y`,
@@ -260,28 +266,251 @@ A checklist for a new dataset.
 been validated on young children, on brains with large lesions or resections,
 or on non-human data.
 
-### Input images
+### Choosing the input image
 
-A subject or session may contain several T1w images, for example
+A subject or session may hold several T1w images, for example
 `sub-01_ses-1_run-1_T1w.nii.gz` next to `sub-01_ses-1_acq-hires_run-1_T1w.nii.gz`.
-Exactly one is segmented, chosen in this order:
+Exactly one is segmented. Most datasets need no extra step. `--check-inputs`
+finds the sessions where you may want to choose yourself.
 
-1. no `acq-` entity before any `acq-` entity (the standard acquisition before
-   variants);
-2. no other optional entity (`ce-`, `rec-`, ...) before some;
-3. lowest `run-` number (no `run-` counts as run 0);
-4. file name.
+#### The default rule
 
-An image with any voxel dimension above `--max-voxel-size` (default 2 mm) is
-skipped and the next one is used. If no image is fine enough, the subject is
-not segmented and the run fails. A file's BIDS label says nothing about its
-resolution: ABIDE II UCLA_Long's `acq-hires` T1w is 1.5 x 1.5 x 4 mm.
+1. Skip images with any voxel dimension above `--max-voxel-size` (default
+   2 mm). They are too coarse for a cortical parcellation. A BIDS label says
+   nothing about resolution: ABIDE II UCLA_Long's `acq-hires` T1w is
+   1.5 x 1.5 x 4 mm.
+2. Prefer a name with no `acq-`. An `acq-` label marks a variant of the
+   acquisition, so the image without one is taken as the standard scan.
+3. Then prefer a name with no other optional entity (`ce-`, `rec-`, ...). These
+   mark images acquired or processed differently, such as with a contrast agent.
+4. Then take the lowest `run-` number (no `run-` counts as run 0). The lowest
+   run is a predictable choice, not a quality judgment. A later run may be
+   better, for example when a scan was repeated because of motion.
+5. Then go by file name, so that the same image is picked every time.
 
-The choice and every skipped file are logged and recorded in
-`processing_summary.json` (`input_file`, `inputs_not_used`,
-`inputs_too_coarse` with voxel sizes, and `failure_reason` when nothing was
-segmented) and in the segmentation's sidecar (`Sources`). If a dataset needs a different choice,
-restructure the input or open an issue.
+A damaged image (its header cannot be read) ranks after all readable ones. An
+image that is not downloaded keeps its place (see
+[Data not downloaded](#data-not-downloaded)).
+
+#### Flags
+
+The check flags a session with one or more of these codes:
+
+| Flag | Meaning | Needs a decision |
+|---|---|---|
+| `several_runs` | steps 2 and 3 leave several images that differ only in their run number | yes |
+| `several_variants` | steps 2 and 3 leave several images that differ in something else, such as two `acq-` or two `rec-` variants | yes |
+| `contrast` | the default image has a `ce-` (contrast agent) label | yes |
+| `odd_dimensions` | the default image is under 100 mm or over 400 mm along some side, so it may not show a whole head | yes |
+| `unreadable` | an image is damaged | yes |
+| `no_usable_image` | the `anat` folder has no T1w image, or all are too coarse | yes, to leave the session out |
+| `only_acq` | the only usable image has an `acq-` label | no |
+
+The check reads file names and image headers. **It cannot find a bad scan:** a
+single image with heavy motion or an artifact passes. For an image that is not
+downloaded it has only the name, so the voxel size and dimensions are not
+checked.
+
+#### Example
+
+**1. Check the dataset.** It needs no GPU, so run the container without `--nv`:
+
+```bash
+mkdir -p /path/to/output
+apptainer run -B /path/to/bids:/bids:ro -B /path/to/output:/out \
+  ants-nidm_bidsapp.sif /bids /out participant --check-inputs
+```
+
+With Docker, leave out `--gpus`. `-u` makes you the owner of the files, so you
+can edit the table:
+
+```bash
+mkdir -p /path/to/output
+docker run --rm -u "$(id -u):$(id -g)" \
+  -v /path/to/bids:/bids:ro -v /path/to/output:/out \
+  ants-nidm_bidsapp:latest /bids /out participant --check-inputs
+```
+
+Add `--participant-label` to check one subject. The check does not take
+`--session-label`; it covers every session. If your jobs will use
+`--max-voxel-size` or `--modality`, give the check the same values.
+
+The exit status says what is next:
+
+| Status | Meaning |
+|---|---|
+| 0 | nothing needs a decision |
+| 3 | some sessions need a decision, or rows match no session (or, with `--participant-label`, rows of other subjects have mistakes) |
+| 1 | error, for example a mistake in the table |
+| 2 | mistake in the command line |
+
+**2. Look.** The check writes to `/path/to/output/input_check/`:
+
+- `summary.txt`: counts and what to do next (also printed);
+- `index.html`: the images of each session that needs a decision, side by side;
+- `input_choices.tsv`: one row per image of each session that needs a decision.
+
+The pictures show participants' faces and brains. **Treat `input_check/` like
+the raw data and do not publish it.** Drawing pictures of large images needs
+memory, because four images are read at a time. `--no-pictures` skips them.
+
+**3. Edit `input_choices.tsv`** in a text editor or spreadsheet program, and keep
+it tab-separated. `default` marks the image the rule picks. `use` marks the
+image the job will segment. For each session that needs a decision:
+
+| To | Edit |
+|---|---|
+| accept the default | set `reviewed` to `yes` on the session's rows |
+| use another image | move the `yes` in `use` to that image's row and set `reviewed` to `yes` on that row |
+| leave the session out | set `use` to `no` on all its rows and `reviewed` to `yes` |
+
+With an image marked, `reviewed` = `yes` counts only on that image's row. A
+`yes` on other rows only is a mistake: move the `yes` in `use`, or set
+`reviewed` to `yes` on the marked image's row.
+
+In a session with no image marked (a damaged default is not marked), setting
+`reviewed` to `yes` on its rows leaves the session out.
+
+If `reviewed` says `changed`, images were added or removed, or the default
+changed, since an earlier check. Make sure the right image is marked, then set
+`reviewed` to `yes` on that image's row.
+
+Write ids with `sub-` and `ses-`, as the check writes them. Spreadsheet
+programs drop leading zeros from an id such as `0051456`. The check and the jobs
+stop at a row whose `filename` path is not in the folder of its `participant_id` and
+`session_id`, and name the line. If a row you edited or added belongs to no
+session of the dataset, the check keeps it, names the session and exits with
+status 3 until you correct or delete the rows, or restore the session's folder.
+Rows nobody edited, or only accepted in bulk, are removed when their session is
+gone.
+
+For example, this accepts the default for `sub-01`, uses run 2 for `sub-02`
+and leaves `sub-03` out (only some columns are shown):
+
+```
+participant_id  filename                             default  use  reviewed
+sub-01          sub-01/anat/sub-01_run-1_T1w.nii.gz  yes      yes  yes
+sub-01          sub-01/anat/sub-01_run-2_T1w.nii.gz  no       no   yes
+sub-02          sub-02/anat/sub-02_run-1_T1w.nii.gz  yes      no   no
+sub-02          sub-02/anat/sub-02_run-2_T1w.nii.gz  no       yes  no
+sub-03          sub-03/anat/sub-03_run-1_T1w.nii.gz  yes      no   yes
+sub-03          sub-03/anat/sub-03_run-2_T1w.nii.gz  no       no   yes
+```
+
+To accept all open defaults at once, run the check with
+`--accept-default-inputs`. The table then says `bulk`, and jobs for these
+sessions still warn.
+
+To decide about a session that has no rows, for example because of a bad scan,
+add one row with all the columns. Fill in `participant_id`, `session_id` (`n/a`
+without session folders), `filename` (the path from the BIDS folder), `use` and
+`reviewed`, and leave the other cells empty:
+
+| To | `filename` | `use` | `reviewed` |
+|---|---|---|---|
+| leave the session out | any image of the session | `no` | `yes` |
+| use another image | the image to use | `yes` | `yes` |
+
+The check adds the session's other images and fills in the empty cells.
+
+**4. Run the check again** until it exits with status 0. It keeps your choices.
+It copies the previous table to a backup with the date and time in its name.
+Columns you add, such as notes, are not kept in the table, only in that backup.
+
+**5. Run the jobs** with `--input-choices`:
+
+```bash
+./run_container.sh ants-nidm_bidsapp.sif /path/to/bids /path/to/output 01 \
+  --input-choices /path/to/output/input_check/input_choices.tsv
+```
+
+For a dataset with sessions, add `--session-label` to the job command. A table
+kept elsewhere must be mounted in the container.
+
+**Under BABS,** finish the check and your choices before `babs init`, because
+BABS copies the table into the project once, at that step. Run the check on your
+BIDS dataset as above, and add this to the
+[BABS configuration](examples/babs-ants-nidm-bids-study.yaml):
+
+```yaml
+imported_files:
+    - original_path: "/path/to/output/input_check/input_choices.tsv"
+      analysis_path: "code/input_choices.tsv"
+
+bids_app_args:
+    # ... the other arguments, and:
+    --input-choices: "code/input_choices.tsv"
+```
+
+Keep the copy under `code/`: a job checks out only the project's `code/` and
+`containers/` folders.
+
+Later edits to the original table do not reach the jobs. To change the table
+after `babs init`:
+
+1. Edit `<output_dir>/input_check/input_choices.tsv`, the table the check reads.
+2. Run the check without `--participant-label` until it exits with status 0.
+3. Copy the table over the project's `code/input_choices.tsv`.
+4. Run `babs sync-code /path/to/project`.
+
+Only jobs that start afterwards use the new table.
+
+#### Jobs
+
+| The session | The job |
+|---|---|
+| has no flag that needs a decision and no rows in the table | segments the default, without a warning |
+| has your decision for an image | segments that image, without a warning |
+| needs a decision, and there is no table or no rows for it | segments the default and warns |
+| needs a decision, and its rows still mark the default but are not reviewed, or say `bulk` | segments the marked image and warns |
+| says `changed` and has an image marked | segments it and warns |
+| is left out | does not segment; exits 0; records the session as skipped |
+| is left out, but outputs of an earlier run are there | fails and changes nothing |
+| has no image marked and is not reviewed, or has a mistake in its rows | fails before segmentation |
+
+For a session that has rows in the table, a job also warns when the folder holds
+an image the table does not list, or when a default you did not review is no
+longer the default. A session where no image
+can be used runs as it would without a table and fails, unless you leave it out.
+
+A left-out session's folder holds `processing_summary.json` but no `nidm.ttl`,
+so scripts that collect results must allow for that. Its job still needs a GPU
+to start.
+
+#### Finding affected subjects
+
+A job that warns and segments successfully writes `input_warnings.txt` next to
+its outputs, saying which image it used and which it did not. To list these
+subjects and sessions (under BABS, unzip the results first):
+
+```bash
+find /path/to/output -name input_warnings.txt
+```
+
+`processing_summary.json` also has an `input_choice` entry, with or without a
+warning: `decided_by` (`default`, `user` or `bulk`), `flags` and `warnings`. The
+summary also names the chosen file (`input_file`) and the others
+(`inputs_not_used`, `inputs_too_coarse` with voxel sizes). When a job cannot
+segment the image or write its label table, the summary gives the reason
+(`failure_reason`). A failed NIDM conversion records no reason there. The
+segmentation's sidecar names the file in `Sources`. `--skip-ants` keeps the
+earlier `input_choice` only if the earlier summary names that same file and gives
+no `failure_reason`; otherwise the new summary has no `input_choice`.
+
+#### Data not downloaded
+
+In a DataLad dataset, a file may be only a link until you run `datalad get`.
+The check lists `datalad get` commands in `summary.txt`, for sessions that have
+rows in the table:
+
+- a session that still needs a decision: all its images that are not downloaded;
+- a session with an image chosen: that image, if it is not downloaded.
+
+After `datalad get`, run the check again. Once the headers can be read, the
+flags and the default can change.
+
+A job whose chosen image is not downloaded fails and names the command. It does
+not use another image instead.
 
 ### NIDM input
 
@@ -362,6 +591,12 @@ otherwise mean the current directory.
 - `--modality`: Imaging modality to process (default: T1w)
 - `--max-voxel-size`: skip input images with any voxel dimension above this,
   in mm (default: 2.0); the subject fails if none is fine enough
+- `--check-inputs`: only look for sessions where the choice of input image is
+  unclear, then stop; needs no GPU (see
+  [Choosing the input image](#choosing-the-input-image))
+- `--accept-default-inputs`: with `--check-inputs`, accept all open defaults
+- `--no-pictures`: with `--check-inputs`, do not draw pictures
+- `--input-choices FILE`: the `input_choices.tsv` with your choices, for a job
 - `--method`: Segmentation method - `quick` or `fusion` (default: fusion)
 - `--num-threads`: Number of threads to use for processing (default: 1). Applies
   to the ANTs stages (N4, brain extraction, fusion voting) via
@@ -407,6 +642,10 @@ subjects can never write to the same path:
 ```
 output_dir/
 ├── dataset_description.json                    # Derivative-root metadata (not part of the per-subject zip)
+├── input_check/                                # Only from --check-inputs; shows faces, do not publish
+│   ├── summary.txt, index.html, pictures/
+│   ├── input_choices.tsv                       # Your choices
+│   └── input_choices_<date>-<time>.tsv         # Earlier versions of the table
 ├── sub-XX/                                     # Single-session datasets
 │   ├── anat/
 │   │   ├── sub-XX_space-orig_dseg.nii.gz       # Label image, in the T1w's space
@@ -417,12 +656,13 @@ output_dir/
 │   ├── stats/
 │   │   ├── sub-XX_antslabelstats.csv           # Label, VolumeInVoxels, Volume_mm3
 │   │   └── sub-XX_antsbrainvols.csv            # BVOL, LABELVOL
-│   ├── processing_summary.json                 # Success, input file used, versions
+│   ├── processing_summary.json                 # Success, input file used, input_choice, versions
+│   ├── input_warnings.txt                      # Only if the choice of input raised a warning
 │   ├── nidm.ttl                                # Input NIDM augmented with ANTs metrics
 │   └── ants_cde.ttl                            # Shared CDE vocabulary, shipped alongside
 ├── sub-YY/
 │   └── ses-ZZ/                                 # Multi-session datasets nest a session level
-│       ├── anat/, stats/, processing_summary.json
+│       ├── anat/, stats/, processing_summary.json, input_warnings.txt
 │       ├── nidm.ttl
 │       └── ants_cde.ttl
 ├── tmp/                                        # Only if $TMPDIR was unusable; safe to delete

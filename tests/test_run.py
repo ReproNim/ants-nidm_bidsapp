@@ -3,7 +3,7 @@ import tempfile
 import shutil
 import unittest
 import logging
-from unittest.mock import patch, MagicMock, PropertyMock
+from unittest.mock import patch, MagicMock, PropertyMock, ANY
 import sys
 from pathlib import Path
 import json
@@ -828,7 +828,7 @@ class TestRun(unittest.TestCase):
             mock_instance = MockSegmenter.return_value
             
             # Configure the run_subject method
-            def mock_run_subject(subject_id, session_label=None, method='fusion'):
+            def mock_run_subject(subject_id, session_label=None, method='fusion', choice=None):
                 # Create BIDS-compliant output directories with sub-*/[ses-*]/ structure
                 # subject_id comes in as "sub-01", extract the label
                 bids_subject = subject_id.replace('sub-', '') if subject_id.startswith('sub-') else subject_id
@@ -1134,6 +1134,34 @@ class TestRun(unittest.TestCase):
             mock_instance.run_subject.assert_not_called()
             mock_nidm.assert_not_called()
 
+    def _resolve_without_sources(self, missing, present):
+        """resolve_anat_choice under --skip-ants, with no recorded input."""
+        from src.run import resolve_anat_choice
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        anat = root / "bids" / "sub-01" / "anat"
+        anat.mkdir(parents=True)
+        for name in missing:
+            (anat / name).symlink_to(anat / "no-such-object")
+        for name in present:
+            (anat / name).write_text("x")
+        args = MagicMock(skip_ants=True, bids_dir=str(root / "bids"), modality="T1w",
+                         max_voxel_size=None)
+        segmenter = MagicMock(last_choice=None)
+        return resolve_anat_choice(args, segmenter, root / "out", "01", None, MagicMock())
+
+    def test_skip_ants_does_not_guess_past_a_missing_download(self):
+        with self.assertRaises(FileNotFoundError) as caught:
+            self._resolve_without_sources(["sub-01_run-1_T1w.nii.gz"],
+                                          ["sub-01_run-2_T1w.nii.gz"])
+        self.assertIn("datalad get sub-01/anat/sub-01_run-1_T1w.nii.gz`", str(caught.exception))
+        self.assertNotIn("run-2", str(caught.exception))
+
+    def test_skip_ants_keeps_a_single_image_that_is_not_downloaded(self):
+        choice = self._resolve_without_sources(["sub-01_T1w.nii.gz"], [])
+        self.assertEqual(choice.chosen.name, "sub-01_T1w.nii.gz")
+
     def test_process_participant_skip_ants_uses_existing_derivatives(self):
         """--skip-ants must not call run_subject, and with --ants-input set
         must redirect derivatives_dir there rather than the fresh output_dir
@@ -1402,7 +1430,7 @@ class TestRun(unittest.TestCase):
             mock_instance = MockSegmenter.return_value
             
             # Configure the run_subject method
-            def mock_run_subject(subject_id, session_label=None, method='fusion'):
+            def mock_run_subject(subject_id, session_label=None, method='fusion', choice=None):
                 # Create BIDS-compliant output directories with sub-*/[ses-*]/ structure
                 # subject_id comes in as "sub-01", session_label as "ses-01"
                 bids_subject = subject_id.replace('sub-', '') if subject_id.startswith('sub-') else subject_id
@@ -1441,7 +1469,8 @@ class TestRun(unittest.TestCase):
 
             # Verify results
             self.assertEqual(result, 0)
-            mock_instance.run_subject.assert_called_once_with("sub-01", "ses-01", method="quick")
+            mock_instance.run_subject.assert_called_once_with(
+                "sub-01", "ses-01", method="quick", choice=ANY)
             mock_nidm.assert_called_once()
 
     def test_bids_version_is_a_spec_version(self):
@@ -1888,6 +1917,375 @@ class TestRun(unittest.TestCase):
                                       logging.getLogger("t"))
         self.assertIs(got, fresh)
         choose.assert_called_once()
+
+class TestJobInputChoices(unittest.TestCase):
+    """Jobs follow the choices table and keep the warnings."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.temp_dir)
+        self.bids = self.temp_dir / "bids"
+        self.out = self.temp_dir / "out"
+        self.bids.mkdir()
+        self.table = self.temp_dir / "input_choices.tsv"
+
+    def _image(self, name="", session=None):
+        import nibabel as nib
+        folder = self.bids / "sub-01"
+        prefix = "sub-01"
+        if session:
+            folder /= f"ses-{session}"
+            prefix += f"_ses-{session}"
+        name = f"_{name}" if name else ""
+        path = folder / "anat" / f"{prefix}{name}_T1w.nii.gz"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        nib.save(nib.Nifti1Image(np.zeros((50, 50, 50), dtype=np.uint8),
+                                 np.diag([2.0, 2.0, 2.0, 1.0])), str(path))
+        return path
+
+    def _write_table(self, uses, reviewed="yes", session=None):
+        """One row per run, `uses` being the use cell of run 1, 2, ..."""
+        folder = "sub-01/" + (f"ses-{session}/" if session else "")
+        prefix = "sub-01" + (f"_ses-{session}" if session else "")
+        lines = ["participant_id\tsession_id\tfilename\tvoxel_size_mm\tflag\t"
+                 "default\tuse\treviewed"]
+        for run, use in enumerate(uses, 1):
+            lines.append("\t".join([
+                "sub-01", f"ses-{session}" if session else "n/a",
+                f"{folder}anat/{prefix}_run-{run}_T1w.nii.gz", "2 x 2 x 2",
+                "several_runs", "yes" if run == 1 else "no", use, reviewed]))
+        self.table.write_text("\n".join(lines) + "\n")
+
+    def _job(self, *options, session=None, label="01", skip_nidm=True,
+             segmented=True, converted=True):
+        """main() with a fake segmenter and converter: (status, segmenter, nidm)."""
+        argv = ["ants-nidm", str(self.bids), str(self.out), "participant",
+                "--participant-label", label, *map(str, options)]
+        if session:
+            argv += ["--session-label", session]
+        if skip_nidm:
+            argv.append("--skip-nidm")
+        layout = MagicMock()
+        layout.get_subjects.return_value = ["01"]
+        layout.get_sessions.return_value = ["1"]
+        with patch("src.run.ANTsSegmentation") as MockSegmenter, \
+             patch("src.run.nidm_conversion", return_value=converted) as mock_nidm, \
+             patch("src.run.BIDSLayout", return_value=layout), \
+             patch("src.run.setup_logger", return_value=logging.getLogger("job")), \
+             patch.object(sys, "argv", argv):
+            segmenter = MockSegmenter.return_value
+            segmenter.last_failure_reason = None
+
+            def run_subject(subject_id, session_label=None, method="fusion",
+                            choice=None):
+                segmenter.last_choice = choice
+                return segmented
+
+            segmenter.run_subject.side_effect = run_subject
+            status = main()
+        return status, segmenter, mock_nidm
+
+    def _folder(self, session=None):
+        folder = self.out / "sub-01"
+        return folder / f"ses-{session}" if session else folder
+
+    def _summary(self, session=None):
+        return json.loads(
+            (self._folder(session) / "processing_summary.json").read_text())
+
+    def _files(self):
+        return {p.relative_to(self.out).as_posix(): p.read_bytes()
+                for p in self.out.rglob("*") if p.is_file()}
+
+    def test_the_table_image_reaches_segmenter_summary_and_nidm(self):
+        self._image("run-1", "1")
+        second = self._image("run-2", "1")
+        self._write_table(["no", "yes"], session="1")
+        for label, session in (("01", "1"), ("sub-01", "ses-1")):
+            with self.subTest(label=label):
+                status, segmenter, mock_nidm = self._job(
+                    "--input-choices", self.table, label=label, session=session,
+                    skip_nidm=False)
+
+                self.assertEqual(status, 0)
+                choice = segmenter.run_subject.call_args.kwargs["choice"]
+                self.assertEqual(choice.chosen, second)
+                self.assertEqual(mock_nidm.call_args.kwargs["input_file"], second)
+                summary = self._summary("1")
+                self.assertEqual(summary["input_file"],
+                                 "sub-01/ses-1/anat/sub-01_ses-1_run-2_T1w.nii.gz")
+                self.assertEqual(summary["input_choice"], {
+                    "decided_by": "user", "flags": ["several_runs"],
+                    "warnings": []})
+                self.assertFalse((self._folder("1") / "input_warnings.txt").exists())
+
+    def test_a_flagged_session_keeps_its_warning(self):
+        self._image("run-1", "1")
+        self._image("run-2", "1")
+
+        status, _, _ = self._job(session="1")
+
+        self.assertEqual(status, 0)
+        text = (self._folder("1") / "input_warnings.txt").read_text()
+        self.assertIn("WARNING sub-01 ses-1: 2 T1w images differ only", text)
+        self.assertNotIn(str(self.temp_dir), text)
+        summary = self._summary("1")
+        self.assertEqual(summary["input_choice"]["decided_by"], "default")
+        self.assertEqual(len(summary["input_choice"]["warnings"]), 1)
+
+    def test_a_clean_run_removes_an_old_warning_file(self):
+        self._image()
+        self._folder().mkdir(parents=True)
+        (self._folder() / "input_warnings.txt").write_text("old")
+
+        status, _, _ = self._job()
+
+        self.assertEqual(status, 0)
+        self.assertFalse((self._folder() / "input_warnings.txt").exists())
+
+    def test_an_unflagged_summary_gains_only_input_choice(self):
+        self._image()
+
+        self._job()
+
+        summary = self._summary()
+        self.assertEqual(summary.pop("input_choice"),
+                         {"decided_by": "default", "flags": [], "warnings": []})
+        self.assertEqual(sorted(summary), [
+            "failure", "failure_list", "input_file", "inputs_not_used",
+            "inputs_too_coarse", "nidm_written", "skipped", "skipped_list",
+            "success", "success_list", "total", "version_info"])
+
+    def test_a_left_out_session_is_skipped(self):
+        self._image("run-1")
+        self._image("run-2")
+        self._write_table(["no", "no"])
+        self._folder().mkdir(parents=True)
+        (self._folder() / "input_warnings.txt").write_text("old")
+
+        # No NIDM input is looked for, so a broken one does not matter.
+        with patch("src.run.find_nidm_input_file",
+                   side_effect=AssertionError("looked for NIDM")):
+            status, segmenter, mock_nidm = self._job(
+                "--input-choices", self.table, skip_nidm=False)
+
+        self.assertEqual(status, 0)
+        segmenter.run_subject.assert_not_called()
+        mock_nidm.assert_not_called()
+        summary = self._summary()
+        self.assertEqual(
+            (summary["skipped"], summary["success"], summary["failure"],
+             summary["skipped_list"], summary["nidm_written"]),
+            (1, 0, 0, ["sub-01"], False))
+        self.assertEqual(summary["input_choice"]["decided_by"], "user")
+        self.assertFalse((self._folder() / "input_warnings.txt").exists())
+
+    def test_a_left_out_session_with_earlier_outputs_fails_and_changes_nothing(self):
+        self._image("run-1")
+        self._image("run-2")
+        self._write_table(["no", "no"])
+        self._folder().mkdir(parents=True)
+        for name in ("nidm.ttl", "processing_summary.json", "input_warnings.txt"):
+            (self._folder() / name).write_text("old")
+        before = self._files()
+
+        with self.assertLogs("job", level="ERROR") as logs:
+            status, segmenter, _ = self._job("--input-choices", self.table)
+
+        self.assertEqual(status, 1)
+        segmenter.run_subject.assert_not_called()
+        after = self._files()
+        after.pop("dataset_description.json")
+        self.assertEqual(after, before)
+        self.assertIn("sub-01/nidm.ttl", "\n".join(logs.output))
+
+    def test_an_unfinished_table_fails_before_segmentation(self):
+        self._image("run-1")
+        self._image("run-2")
+        self._write_table(["no", "no"], reviewed="no")
+
+        status, segmenter, _ = self._job("--input-choices", self.table)
+
+        self.assertEqual(status, 1)
+        segmenter.run_subject.assert_not_called()
+        summary = self._summary()
+        self.assertEqual((summary["failure"], summary["success"]), (1, 0))
+        self.assertIn("no image is marked", summary["failure_reason"])
+        self.assertNotIn("input_file", summary)
+
+    def test_warning_file_only_when_the_segmentation_succeeded(self):
+        self._image("run-1", "1")
+        self._image("run-2", "1")
+        for outcome, written in (({"segmented": False}, False),
+                                 ({"converted": False, "skip_nidm": False}, True)):
+            with self.subTest(outcome=outcome):
+                status, _, _ = self._job(session="1", **outcome)
+
+                self.assertEqual(status, 1)
+                self.assertEqual(
+                    (self._folder("1") / "input_warnings.txt").exists(), written)
+                self.assertEqual(
+                    len(self._summary("1")["input_choice"]["warnings"]), 1)
+
+    def test_left_out_session_of_a_session_level_job(self):
+        self._image("run-1", "1")
+        self._image("run-2", "1")
+        self._write_table(["no", "no"], session="1")
+        self._image("run-3", "1")  # not in the table
+        self._folder("1").mkdir(parents=True)
+        (self._folder("1") / "input_warnings.txt").write_text("old")
+
+        with self.assertLogs("job", level="WARNING") as logs:
+            status, segmenter, _ = self._job(
+                "--input-choices", self.table, session="1")
+
+        self.assertEqual(status, 0)
+        segmenter.run_subject.assert_not_called()
+        self.assertFalse((self._folder("1") / "input_warnings.txt").exists())
+        summary = self._summary("1")
+        self.assertEqual(summary["skipped_list"], ["sub-01_ses-1"])
+        (warning,) = summary["input_choice"]["warnings"]
+        self.assertIn("sub-01_ses-1_run-3_T1w.nii.gz", warning)
+        self.assertIn(warning, "\n".join(logs.output))
+
+    def test_a_clean_session_run_removes_an_old_warning_file(self):
+        self._image(session="1")
+        self._folder("1").mkdir(parents=True)
+        (self._folder("1") / "input_warnings.txt").write_text("old")
+
+        status, _, _ = self._job(session="1")
+
+        self.assertEqual(status, 0)
+        self.assertFalse((self._folder("1") / "input_warnings.txt").exists())
+
+    def _earlier_run(self, folder, segmented, summary):
+        """Outputs of a run that segmented `segmented`, as far as --skip-ants
+        reads them, with `summary` as its processing_summary.json."""
+        (folder / "anat").mkdir(parents=True, exist_ok=True)
+        if segmented:
+            source = segmented.relative_to(self.bids).as_posix()
+            sidecar = segmented.name.replace("_T1w.nii.gz", "_space-orig_dseg.json")
+            (folder / "anat" / sidecar).write_text(
+                json.dumps({"Sources": [f"bids:raw:{source}"]}))
+        (folder / "processing_summary.json").write_text(json.dumps(summary))
+
+    def test_skip_ants_copies_input_choice_only_for_the_segmented_image(self):
+        first, second = self._image("run-1"), self._image("run-2")
+        existing = self.temp_dir / "existing"
+        folder = existing / "sub-01"
+        recorded = {"decided_by": "user", "flags": [], "warnings": []}
+        named = {"input_choice": recorded,
+                 "input_file": "sub-01/anat/sub-01_run-1_T1w.nii.gz"}
+        other = dict(named, input_file="sub-01/anat/sub-01_run-2_T1w.nii.gz")
+        for case, segmented, summary, copied in (
+                ("same image", first, named, True),
+                ("only NIDM failed", first, dict(named, failure=1), True),
+                ("a later job chose another image", first, other, False),
+                ("a later job failed to segment", first,
+                 dict(named, failure_reason="out of memory"), False),
+                ("a later job left it out", first, dict(named, skipped=1), False),
+                ("no record of the segmented image", None, named, False),
+                ("no input file in the summary", first,
+                 {"input_choice": recorded}, False)):
+            with self.subTest(case):
+                shutil.rmtree(existing, ignore_errors=True)
+                self._earlier_run(folder, segmented, summary)
+
+                with self.assertLogs("job", level="INFO") as logs:
+                    status, _, _ = self._job(
+                        "--skip-ants", "--ants-input", existing, "--method", "quick")
+
+                self.assertEqual(status, 0)
+                written = json.loads((folder / "processing_summary.json").read_text())
+                self.assertEqual(written.get("input_choice"),
+                                 recorded if copied else None)
+                self.assertEqual("input_choice was not copied" in "\n".join(logs.output),
+                                 not copied)
+
+    def test_skip_ants_after_a_failed_job_that_chose_another_image(self):
+        first = self._image("run-1")
+        self._image("run-2")
+        self.assertEqual(self._job()[0], 0)
+        self._earlier_run(self._folder(), first, self._summary())
+        self._write_table(["no", "yes"])
+        self.assertEqual(
+            self._job("--input-choices", self.table, segmented=False)[0], 1)
+
+        status, _, _ = self._job(
+            "--skip-ants", "--ants-input", self.out, "--method", "quick")
+
+        self.assertEqual(status, 0)
+        summary = self._summary()
+        self.assertEqual(summary["input_file"],
+                         "sub-01/anat/sub-01_run-1_T1w.nii.gz")
+        self.assertNotIn("input_choice", summary)
+
+    def test_session_skip_ants_keeps_the_recorded_input_choice(self):
+        image = self._image(session="1")
+        existing = self.temp_dir / "existing"
+        folder = existing / "sub-01" / "ses-1"
+        recorded = {"decided_by": "user", "flags": [], "warnings": ["a warning"]}
+        self._earlier_run(folder, image, {
+            "input_choice": recorded,
+            "input_file": "sub-01/ses-1/anat/sub-01_ses-1_T1w.nii.gz"})
+        (folder / "input_warnings.txt").write_text("old")
+
+        status, _, _ = self._job("--skip-ants", "--ants-input", existing,
+                                 "--method", "quick", session="1")
+
+        self.assertEqual(status, 0)
+        summary = json.loads((folder / "processing_summary.json").read_text())
+        self.assertEqual(summary["input_choice"], recorded)
+        self.assertEqual((folder / "input_warnings.txt").read_text(), "old")
+
+    def test_usage_errors_of_input_choices(self):
+        self._write_table(["yes"])
+        bad = self.temp_dir / "bad.tsv"
+        bad.write_text("not a table\n")
+        skip = ["--skip-ants", "--ants-input", self.temp_dir, "--method", "quick"]
+        for options in (["--input-choices", self.temp_dir / "none.tsv"],
+                        ["--input-choices", bad],
+                        ["--input-choices", self.table, *skip],
+                        ["--input-choices", self.table, "--check-inputs"]):
+            with self.subTest(options=options), self.assertRaises(SystemExit) as stop:
+                self._job(*options)
+            self.assertEqual(stop.exception.code, 2)
+
+    def test_a_row_whose_ids_do_not_fit_its_file_stops_the_job(self):
+        self._image("run-1", "01")
+        padded = "sub-01/ses-01/anat/sub-01_ses-01_run-1_T1w.nii.gz"
+        for participant, session, filename in (
+                ("1", "ses-01", padded), ("sub-01", "", padded),
+                ("sub-01", "n/a", padded), ("sub-01", "1", padded),
+                ("sub-02", "n/a", "sub-03/anat/sub-03_T1w.nii.gz")):
+            self.table.write_text(
+                "participant_id\tsession_id\tfilename\tvoxel_size_mm\tflag\t"
+                "default\tuse\treviewed\n"
+                f"{participant}\t{session}\t{filename}\t\t\t\tno\tyes\n")
+            with self.subTest(participant=participant, session=session), \
+                    self.assertRaises(SystemExit) as stop:
+                self._job("--input-choices", self.table, session="01")
+            self.assertEqual(stop.exception.code, 2)
+
+    def test_skip_ants_keeps_the_recorded_input_choice(self):
+        image = self._image()
+        existing = self.temp_dir / "existing"
+        folder = existing / "sub-01"
+        recorded = {"decided_by": "bulk", "flags": ["several_runs"],
+                    "warnings": ["a warning"]}
+        self._earlier_run(folder, image, {
+            "input_choice": recorded,
+            "input_file": "sub-01/anat/sub-01_T1w.nii.gz"})
+        (folder / "input_warnings.txt").write_text("old")
+
+        status, _, _ = self._job("--skip-ants", "--ants-input", existing,
+                                 "--method", "quick")
+
+        self.assertEqual(status, 0)
+        summary = json.loads((folder / "processing_summary.json").read_text())
+        self.assertEqual(summary["input_choice"], recorded)
+        self.assertEqual((folder / "input_warnings.txt").read_text(), "old")
+
 
 if __name__ == "__main__":
     unittest.main()

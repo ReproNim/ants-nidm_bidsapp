@@ -5,6 +5,8 @@ numpy>=1.20.0
 pybids>=0.15.1
 pytest>=7.0.0
 natsort>=8.0.0
+# Draws the pictures of the candidate images.
+Pillow
 # NIDM stack. Kept in lockstep with the sibling freesurfer-nidm app: the shared
 # NIDM input datasets are produced with bids2nidm from PyNIDM 5.0.0, and this
 # file is the single source of truth for the container's NIDM pins. The
